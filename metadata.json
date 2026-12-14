@@ -1,0 +1,6 @@
+{
+  "name": "H뉴스차트",
+  "description": "분야별 실시간 AI 브리핑(100자 이내), 전체 57개 언론사 분야별 공식 도메인 디렉토리와 1~20번 업로드 스페이스를 제공하는 H뉴스차트",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

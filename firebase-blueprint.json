@@ -1,0 +1,416 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Non-PII authenticated user identity anchor for subcollections such as saved bookmarks.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Authentication UID matching the document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Public display name shown in the signed-in reader menu.",
+          "maxLength": 100
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set on initial profile creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp updated when profile metadata changes."
+        }
+      },
+      "required": ["uid", "displayName", "createdAt", "updatedAt"]
+    },
+    "Bookmark": {
+      "title": "Bookmark",
+      "description": "Saved news article snapshot belonging to an authenticated user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "articleId": {
+          "type": "string",
+          "description": "Deterministic article ID matching the document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "category": {
+          "type": "string",
+          "enum": ["정치", "경제", "IT/과학", "사회"]
+        },
+        "press": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "pressInitial": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "content": {
+          "type": "array",
+          "description": "Paragraph list (1 to 10 items)."
+        },
+        "publishedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "publishedMinutesAgo": {
+          "type": "number"
+        },
+        "readMinutes": {
+          "type": "number"
+        },
+        "chartRank": {
+          "type": "number"
+        },
+        "reporter": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "url": {
+          "type": "string",
+          "maxLength": 1024
+        },
+        "imageUrl": {
+          "type": "string",
+          "maxLength": 1024
+        },
+        "imageAlt": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "savedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the article was bookmarked."
+        }
+      },
+      "required": [
+        "uid",
+        "articleId",
+        "category",
+        "press",
+        "pressInitial",
+        "title",
+        "summary",
+        "content",
+        "publishedAt",
+        "publishedMinutesAgo",
+        "readMinutes",
+        "chartRank",
+        "reporter",
+        "url",
+        "imageUrl",
+        "imageAlt",
+        "savedAt"
+      ]
+    },
+    "Subscription": {
+      "title": "Subscription",
+      "description": "PII-isolated newsletter subscription preferences stored per verified user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 5,
+          "maxLength": 254
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "category": {
+          "type": "string",
+          "enum": ["전체", "정치", "경제", "IT/과학", "사회"]
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "email",
+        "displayName",
+        "category",
+        "active",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AdminRole": {
+      "title": "AdminRole",
+      "description": "Server-managed administrator role marker.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "createdAt"]
+    },
+    "WatchlistKeyword": {
+      "title": "WatchlistKeyword",
+      "description": "User-saved interest keyword for live news alert filtering.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "keywordId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "keyword": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 30
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "keywordId", "keyword", "createdAt"]
+    },
+    "SiteAd": {
+      "title": "SiteAd",
+      "description": "Public non-PII sponsored banner or YouTube/external-URL media ad persisted in Firestore across deployments.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "mediaType": {
+          "type": "string",
+          "enum": ["image", "video", "youtube"]
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "advertiser": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "imageUrl": {
+          "type": "string",
+          "maxLength": 1024
+        },
+        "videoUrl": {
+          "type": "string",
+          "maxLength": 1024
+        },
+        "youtubeId": {
+          "type": "string",
+          "maxLength": 11
+        },
+        "linkUrl": {
+          "type": "string",
+          "maxLength": 1024
+        },
+        "ctaText": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "tags": {
+          "type": "array",
+          "description": "Up to 6 short topic tags."
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "mediaType",
+        "title",
+        "advertiser",
+        "description",
+        "imageUrl",
+        "videoUrl",
+        "youtubeId",
+        "linkUrl",
+        "ctaText",
+        "tags",
+        "active",
+        "updatedAt"
+      ]
+    },
+    "UploadSlot": {
+      "title": "UploadSlot",
+      "description": "Admin-managed original or rights-cleared content slot (1 to 20) persisted in Firestore.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^slot_(0[1-9]|1[0-9]|20)$"
+        },
+        "slotNumber": {
+          "type": "number",
+          "description": "Slot index from 1 to 20."
+        },
+        "category": {
+          "type": "string",
+          "enum": ["기획/공지", "정치", "경제", "IT/과학", "사회"]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "body": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "author": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "mediaType": {
+          "type": "string",
+          "enum": ["none", "image", "youtube"]
+        },
+        "imageUrl": {
+          "type": "string",
+          "maxLength": 1024
+        },
+        "youtubeId": {
+          "type": "string",
+          "maxLength": 11
+        },
+        "linkUrl": {
+          "type": "string",
+          "maxLength": 1024
+        },
+        "rightsConfirmed": {
+          "type": "boolean",
+          "description": "Must be true confirming original work or cleared IP rights."
+        },
+        "published": {
+          "type": "boolean",
+          "description": "True when publicly displayed in the Upload Space board."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "slotNumber",
+        "category",
+        "title",
+        "body",
+        "author",
+        "mediaType",
+        "imageUrl",
+        "youtubeId",
+        "linkUrl",
+        "rightsConfirmed",
+        "published",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Non-PII parent document anchoring user subcollections."
+    },
+    "/users/{userId}/bookmarks/{articleId}": {
+      "schema": { "$ref": "#/entities/Bookmark" },
+      "description": "User-owned saved news links."
+    },
+    "/users/{userId}/watchlist/{keywordId}": {
+      "schema": { "$ref": "#/entities/WatchlistKeyword" },
+      "description": "User-owned interest keywords for Pro live filtering."
+    },
+    "/subscriptions/{userId}": {
+      "schema": { "$ref": "#/entities/Subscription" },
+      "description": "PII-protected newsletter subscription records readable only by owner or verified admin."
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminRole" },
+      "description": "Read-only admin marker documents."
+    },
+    "/site_ads/{adId}": {
+      "schema": { "$ref": "#/entities/SiteAd" },
+      "description": "Publicly readable (get-only) sponsored ad slot managed strictly by verified admins."
+    },
+    "/upload_slots/{slotId}": {
+      "schema": { "$ref": "#/entities/UploadSlot" },
+      "description": "Admin-managed 1-20 numbered original content slots; published items readable publicly, drafts and writes strictly verified admin-only."
+    }
+  }
+}

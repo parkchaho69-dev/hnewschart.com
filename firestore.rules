@@ -1,0 +1,501 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 4.1: Global Safety Net (Default Deny Catch-All)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Pillar 3: Reusable Hardened Global Primitives
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerifiedUser()
+        && request.auth.token.email == 'a01063521475@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin()
+        || (isVerifiedUser()
+          && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function hasParentUser(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId))
+        && get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
+    }
+
+    // Entity Validators (Pillar 2: Anti-Update-Gap)
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'createdAt', 'updatedAt'])
+        && data.uid is string
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && data.displayName is string
+        && data.displayName.size() <= 100
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSubscription(data, userId) {
+      return data.keys().hasAll([
+          'uid',
+          'email',
+          'displayName',
+          'category',
+          'active',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'email',
+          'displayName',
+          'category',
+          'active',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.uid is string
+        && data.uid == userId
+        && data.email is string
+        && data.email.size() >= 5
+        && data.email.size() <= 254
+        && data.email.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$')
+        && data.displayName is string
+        && data.displayName.size() <= 100
+        && data.category is string
+        && data.category in ['전체', '정치', '경제', 'IT/과학', '사회']
+        && data.active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBookmark(data, userId, articleId) {
+      return data.keys().hasAll([
+          'uid',
+          'articleId',
+          'category',
+          'press',
+          'pressInitial',
+          'title',
+          'summary',
+          'content',
+          'publishedAt',
+          'publishedMinutesAgo',
+          'readMinutes',
+          'chartRank',
+          'reporter',
+          'url',
+          'imageUrl',
+          'imageAlt',
+          'savedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'articleId',
+          'category',
+          'press',
+          'pressInitial',
+          'title',
+          'summary',
+          'content',
+          'publishedAt',
+          'publishedMinutesAgo',
+          'readMinutes',
+          'chartRank',
+          'reporter',
+          'url',
+          'imageUrl',
+          'imageAlt',
+          'savedAt'
+        ])
+        && data.uid is string
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && data.articleId is string
+        && data.articleId == articleId
+        && data.category is string
+        && data.category in ['정치', '경제', 'IT/과학', '사회']
+        && data.press is string
+        && data.press.size() >= 1
+        && data.press.size() <= 80
+        && data.pressInitial is string
+        && data.pressInitial.size() >= 1
+        && data.pressInitial.size() <= 8
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 300
+        && data.summary is string
+        && data.summary.size() <= 1000
+        && data.content is list
+        && data.content.size() >= 1
+        && data.content.size() <= 10
+        && data.content[0] is string
+        && data.content[0].size() <= 1000
+        && (data.content.size() < 2 || (data.content[1] is string && data.content[1].size() <= 1000))
+        && data.publishedAt is string
+        && data.publishedAt.size() <= 64
+        && data.publishedMinutesAgo is number
+        && data.publishedMinutesAgo >= 0
+        && data.publishedMinutesAgo <= 10000000
+        && data.readMinutes is number
+        && data.readMinutes >= 1
+        && data.readMinutes <= 120
+        && data.chartRank is number
+        && data.chartRank >= 1
+        && data.chartRank <= 500
+        && data.reporter is string
+        && data.reporter.size() <= 80
+        && data.url is string
+        && data.url.size() <= 1024
+        && (data.url == '' || data.url.matches('^https?://.*'))
+        && data.imageUrl is string
+        && data.imageUrl.size() <= 1024
+        && (data.imageUrl == '' || data.imageUrl.matches('^https?://.*'))
+        && data.imageAlt is string
+        && data.imageAlt.size() <= 300
+        && data.savedAt is timestamp;
+    }
+
+    function isValidWatchlistKeyword(data, userId, keywordId) {
+      return data.keys().hasAll(['uid', 'keywordId', 'keyword', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'keywordId', 'keyword', 'createdAt'])
+        && data.uid is string
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && data.keywordId is string
+        && data.keywordId == keywordId
+        && data.keyword is string
+        && data.keyword.size() >= 1
+        && data.keyword.size() <= 30
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSiteAd(data, adId) {
+      return data.keys().hasAll([
+          'id',
+          'mediaType',
+          'title',
+          'advertiser',
+          'description',
+          'imageUrl',
+          'videoUrl',
+          'youtubeId',
+          'linkUrl',
+          'ctaText',
+          'tags',
+          'active',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'mediaType',
+          'title',
+          'advertiser',
+          'description',
+          'imageUrl',
+          'videoUrl',
+          'youtubeId',
+          'linkUrl',
+          'ctaText',
+          'tags',
+          'active',
+          'updatedAt'
+        ])
+        && data.id is string
+        && data.id == adId
+        && data.mediaType is string
+        && data.mediaType in ['image', 'video', 'youtube']
+        && data.title is string
+        && data.title.size() <= 160
+        && data.advertiser is string
+        && data.advertiser.size() <= 80
+        && data.description is string
+        && data.description.size() <= 400
+        && data.imageUrl is string
+        && data.imageUrl.size() <= 1024
+        && (data.imageUrl == '' || data.imageUrl.matches('^https?://.*'))
+        && data.videoUrl is string
+        && data.videoUrl.size() <= 1024
+        && (data.videoUrl == '' || data.videoUrl.matches('^https?://.*'))
+        && data.youtubeId is string
+        && data.youtubeId.size() <= 11
+        && (data.youtubeId == '' || data.youtubeId.matches('^[a-zA-Z0-9_\\-]{11}$'))
+        && data.linkUrl is string
+        && data.linkUrl.size() <= 1024
+        && (data.linkUrl == '' || data.linkUrl.matches('^https?://.*'))
+        && data.ctaText is string
+        && data.ctaText.size() <= 40
+        && data.tags is list
+        && data.tags.size() <= 6
+        && (data.tags.size() == 0 || (data.tags[0] is string && data.tags[0].size() <= 30))
+        && data.active is bool
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSlotId(id) {
+      return id is string
+        && id.size() == 7
+        && id.matches('^slot_(0[1-9]|1[0-9]|20)$');
+    }
+
+    function isValidUploadSlot(data, slotId) {
+      return data.keys().hasAll([
+          'id',
+          'slotNumber',
+          'category',
+          'title',
+          'body',
+          'author',
+          'mediaType',
+          'imageUrl',
+          'youtubeId',
+          'linkUrl',
+          'rightsConfirmed',
+          'published',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'slotNumber',
+          'category',
+          'title',
+          'body',
+          'author',
+          'mediaType',
+          'imageUrl',
+          'youtubeId',
+          'linkUrl',
+          'rightsConfirmed',
+          'published',
+          'updatedAt'
+        ])
+        && data.id is string
+        && data.id == slotId
+        && isValidSlotId(data.id)
+        && data.slotNumber is int
+        && data.slotNumber >= 1
+        && data.slotNumber <= 20
+        && data.category is string
+        && data.category in ['기획/공지', '정치', '경제', 'IT/과학', '사회']
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 160
+        && data.body is string
+        && data.body.size() <= 2000
+        && data.author is string
+        && data.author.size() <= 60
+        && data.mediaType is string
+        && data.mediaType in ['none', 'image', 'youtube']
+        && data.imageUrl is string
+        && data.imageUrl.size() <= 1024
+        && (data.imageUrl == '' || data.imageUrl.matches('^https?://.*'))
+        && data.youtubeId is string
+        && data.youtubeId.size() <= 11
+        && (data.youtubeId == '' || data.youtubeId.matches('^[a-zA-Z0-9_\\-]{11}$'))
+        && data.linkUrl is string
+        && data.linkUrl.size() <= 1024
+        && (data.linkUrl == '' || data.linkUrl.matches('^https?://.*'))
+        && data.rightsConfirmed is bool
+        && data.rightsConfirmed == true
+        && data.published is bool
+        && data.updatedAt is timestamp;
+    }
+
+    // Server-managed admin role markers (clients may only inspect their own marker)
+    match /admins/{adminId} {
+      allow get: if isOwner(adminId) && isValidId(adminId);
+      allow list, create, update, delete: if false;
+    }
+
+    // Public non-PII sponsored ad slot (active ads public get-only; inactive drafts & all writes verified admin-only)
+    match /site_ads/{adId} {
+      allow get: if isValidId(adId)
+        && (resource == null || resource.data.active == true || isAdmin());
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidId(adId)
+        && isValidSiteAd(incoming(), adId)
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isVerifiedUser()
+        && isValidId(adId)
+        && isValidSiteAd(incoming(), adId)
+        && incoming().id == existing().id
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'mediaType',
+          'title',
+          'advertiser',
+          'description',
+          'imageUrl',
+          'videoUrl',
+          'youtubeId',
+          'linkUrl',
+          'ctaText',
+          'tags',
+          'active',
+          'updatedAt'
+        ])
+        && isAdmin();
+      allow delete: if isVerifiedUser()
+        && isValidId(adId)
+        && isAdmin();
+    }
+
+    // Admin-managed 1-20 original content Upload Space (published items public; drafts & writes verified admin-only)
+    match /upload_slots/{slotId} {
+      allow get: if isValidSlotId(slotId)
+        && (resource == null || resource.data.published == true || isAdmin());
+      allow list: if resource.data.published == true || isAdmin();
+      allow create: if isVerifiedUser()
+        && isValidSlotId(slotId)
+        && isValidUploadSlot(incoming(), slotId)
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isVerifiedUser()
+        && isValidSlotId(slotId)
+        && isValidUploadSlot(incoming(), slotId)
+        && incoming().id == existing().id
+        && incoming().slotNumber == existing().slotNumber
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'category',
+          'title',
+          'body',
+          'author',
+          'mediaType',
+          'imageUrl',
+          'youtubeId',
+          'linkUrl',
+          'rightsConfirmed',
+          'published',
+          'updatedAt'
+        ])
+        && isAdmin();
+      allow delete: if isVerifiedUser()
+        && isValidSlotId(slotId)
+        && isAdmin();
+    }
+
+    // Non-PII user anchor document + owned subcollections (no list on /users)
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+      allow create: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']);
+      allow delete: if false;
+
+      match /bookmarks/{articleId} {
+        allow get: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(articleId)
+          && hasParentUser(userId);
+        allow list: if isOwner(userId)
+          && resource.data.uid == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(articleId)
+          && isValidBookmark(incoming(), userId, articleId)
+          && incoming().savedAt == request.time
+          && hasParentUser(userId);
+        allow update: if false;
+        allow delete: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(articleId)
+          && hasParentUser(userId);
+      }
+
+      match /watchlist/{keywordId} {
+        allow get: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(keywordId)
+          && hasParentUser(userId);
+        allow list: if isOwner(userId)
+          && resource.data.uid == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(keywordId)
+          && isValidWatchlistKeyword(incoming(), userId, keywordId)
+          && incoming().createdAt == request.time
+          && hasParentUser(userId);
+        allow update: if false;
+        allow delete: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(keywordId)
+          && hasParentUser(userId);
+      }
+    }
+
+    // PII-isolated newsletter subscriptions (owner or verified admin only)
+    match /subscriptions/{userId} {
+      allow get: if isVerifiedUser()
+        && isValidId(userId)
+        && (isOwner(userId) || isAdmin());
+      allow list: if isVerifiedUser()
+        && (resource.data.uid == request.auth.uid || isAdmin());
+      allow create: if isOwner(userId)
+        && isValidId(userId)
+        && isValidSubscription(incoming(), userId)
+        && incoming().uid == request.auth.uid
+        && incoming().email == request.auth.token.email
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidSubscription(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'category',
+          'active',
+          'displayName',
+          'updatedAt'
+        ])
+        && (isOwner(userId) || isAdmin());
+      allow delete: if isVerifiedUser()
+        && isValidId(userId)
+        && (isOwner(userId) || isAdmin());
+    }
+  }
+}

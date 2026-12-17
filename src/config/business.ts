@@ -31,7 +31,7 @@ export const BUSINESS_INFO: BusinessInfoConfig = {
     '302-10-55749',
   ecommerceNumber:
     (import.meta.env.VITE_BIZ_ECOM_NO as string | undefined)?.trim() ||
-    '통신판매업 신고 후 입력',
+    '제 2026-경기시흥-2888 호',
   address:
     (import.meta.env.VITE_BIZ_ADDRESS as string | undefined)?.trim() ||
     '경기도 시흥시 소망공원로 232, 101동 913호(정왕동, 시화동원베네스트)',

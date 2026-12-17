@@ -4,6 +4,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useRef,
   useState,
 } from 'react';
 import {
@@ -17,23 +18,25 @@ import {
   signOut,
   updateProfile,
 } from 'firebase/auth';
-import {
-  Timestamp,
-  collection,
-  doc,
-  onSnapshot,
-  query,
-  where,
-} from 'firebase/firestore';
+import { DocumentData, QueryDocumentSnapshot } from 'firebase/firestore';
 import {
   ADMIN_EMAIL,
   FirestoreSubscription,
   WatchlistKeyword,
+  addWatchlistKeywordToFirestore,
   auth,
-  db,
+  batchRemoveBookmarksFromFirestore,
+  clearCachedUserProfile,
   ensureUserProfile,
+  fetchUserBookmarksCount,
+  fetchUserBookmarksPage,
+  fetchUserSubscription,
+  fetchWatchlistKeywordsFromFirestore,
   googleAuthProvider,
   isQuotaExceededMessage,
+  removeBookmarkFromFirestore,
+  removeWatchlistKeywordFromFirestore,
+  saveBookmarkToFirestore,
 } from '../lib/firebase';
 import { NewsArticle } from '../types/news';
 
@@ -42,9 +45,14 @@ export interface MembershipState {
   status: 'inactive' | 'active' | 'canceled' | 'past_due';
   source: 'toss' | 'stripe' | 'admin' | null;
   currentPeriodEnd: string | null;
+  latestReceiptUrl: string | null;
+  latestInvoiceId: string | null;
   hasBillingPortal: boolean;
   tossConfigured: boolean;
   stripeConfigured: boolean;
+  proPriceUsd: number;
+  proPriceKrw: number;
+  usdKrwRate: number;
 }
 
 const DEFAULT_MEMBERSHIP: MembershipState = {
@@ -52,9 +60,14 @@ const DEFAULT_MEMBERSHIP: MembershipState = {
   status: 'inactive',
   source: null,
   currentPeriodEnd: null,
+  latestReceiptUrl: null,
+  latestInvoiceId: null,
   hasBillingPortal: false,
   tossConfigured: false,
   stripeConfigured: false,
+  proPriceUsd: 10,
+  proPriceKrw: 14500,
+  usdKrwRate: 1450,
 };
 
 export interface EmailAuthActionResult {
@@ -143,12 +156,24 @@ interface AuthContextValue {
   isEmailAuthDisabledInConsole: boolean;
   subscription: FirestoreSubscription | null;
   firestoreBookmarks: NewsArticle[];
+  bookmarkCount: number;
+  bookmarksLoaded: boolean;
+  hasMoreBookmarks: boolean;
+  isLoadingBookmarks: boolean;
   watchlistKeywords: WatchlistKeyword[];
   membership: MembershipState;
   isMembershipLoading: boolean;
   checkoutNotice: string | null;
   clearCheckoutNotice: () => void;
   refreshMembership: () => Promise<void>;
+  refreshSubscription: () => Promise<void>;
+  ensureBookmarksLoaded: () => Promise<void>;
+  loadMoreBookmarks: () => Promise<void>;
+  saveBookmark: (article: NewsArticle) => Promise<void>;
+  removeBookmark: (articleId: string) => Promise<void>;
+  batchRemoveBookmarks: (articleIds: string[]) => Promise<void>;
+  addWatchlistKeyword: (keyword: string) => Promise<void>;
+  removeWatchlistKeyword: (keywordId: string) => Promise<void>;
   openAuthModal: () => void;
   closeAuthModal: () => void;
   signInWithGoogle: () => Promise<User | null>;
@@ -184,6 +209,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [firestoreBookmarks, setFirestoreBookmarks] = useState<NewsArticle[]>(
     []
   );
+  const [bookmarkCount, setBookmarkCount] = useState(0);
+  const [bookmarksLoaded, setBookmarksLoaded] = useState(false);
+  const [hasMoreBookmarks, setHasMoreBookmarks] = useState(false);
+  const [isLoadingBookmarks, setIsLoadingBookmarks] = useState(false);
+  const lastBookmarkDocRef =
+    useRef<QueryDocumentSnapshot<DocumentData> | null>(null);
+  const loadedUidRef = useRef<string | null>(null);
+  const watchlistLoadedUidRef = useRef<string | null>(null);
+
   const [watchlistKeywords, setWatchlistKeywords] = useState<
     WatchlistKeyword[]
   >([]);
@@ -200,8 +234,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setAuthReady(true);
       setAuthRevision((r) => r + 1);
       if (!firebaseUser) {
+        clearCachedUserProfile();
+        loadedUidRef.current = null;
+        watchlistLoadedUidRef.current = null;
+        lastBookmarkDocRef.current = null;
         setSubscription(null);
         setFirestoreBookmarks([]);
+        setBookmarkCount(0);
+        setBookmarksLoaded(false);
+        setHasMoreBookmarks(false);
+        setIsLoadingBookmarks(false);
         setWatchlistKeywords([]);
         setMembership(DEFAULT_MEMBERSHIP);
       }
@@ -238,14 +280,46 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         status: data.status ?? 'inactive',
         source: data.source ?? null,
         currentPeriodEnd: data.currentPeriodEnd ?? null,
+        latestReceiptUrl: data.latestReceiptUrl ?? null,
+        latestInvoiceId: data.latestInvoiceId ?? null,
         hasBillingPortal: Boolean(data.hasBillingPortal),
         tossConfigured: Boolean(data.tossConfigured),
         stripeConfigured: Boolean(data.stripeConfigured),
+        proPriceUsd:
+          typeof data.proPriceUsd === 'number' && data.proPriceUsd > 0
+            ? data.proPriceUsd
+            : 10,
+        proPriceKrw:
+          typeof data.proPriceKrw === 'number' && data.proPriceKrw > 0
+            ? data.proPriceKrw
+            : 14500,
+        usdKrwRate:
+          typeof data.usdKrwRate === 'number' && data.usdKrwRate > 0
+            ? data.usdKrwRate
+            : 1450,
       });
     } catch {
       // Keep default free tier on transient network failure
     } finally {
       setIsMembershipLoading(false);
+    }
+  }, []);
+
+  const refreshSubscription = useCallback(async () => {
+    if (!auth.currentUser || !auth.currentUser.emailVerified) {
+      setSubscription(null);
+      return;
+    }
+    try {
+      const sub = await fetchUserSubscription(auth.currentUser);
+      setSubscription(sub);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : '';
+      if (isQuotaExceededMessage(message)) {
+        setAuthError(
+          '일일 무료 데이터베이스 할당량을 초과했습니다. 내일 다시 시도해 주세요.'
+        );
+      }
     }
   }, []);
 
@@ -358,15 +432,31 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
   }, [authReady, user, isEmailVerified, authRevision, refreshMembership]);
 
+  // Lightweight session sync: ensure user profile (cached) and fetch bookmark count aggregate only
   useEffect(() => {
     if (!authReady || !user || !isEmailVerified) {
+      loadedUidRef.current = null;
+      watchlistLoadedUidRef.current = null;
+      lastBookmarkDocRef.current = null;
       setSubscription(null);
       setFirestoreBookmarks([]);
+      setBookmarkCount(0);
+      setBookmarksLoaded(false);
+      setHasMoreBookmarks(false);
       setWatchlistKeywords([]);
       return;
     }
 
     let isCancelled = false;
+    const isNewSessionUser = loadedUidRef.current !== user.uid;
+    if (isNewSessionUser) {
+      loadedUidRef.current = user.uid;
+      lastBookmarkDocRef.current = null;
+      setFirestoreBookmarks([]);
+      setBookmarksLoaded(false);
+      setHasMoreBookmarks(false);
+    }
+
     void ensureUserProfile(user).catch((err) => {
       if (isCancelled) return;
       const message = err instanceof Error ? err.message : '';
@@ -377,112 +467,211 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
     });
 
-    const subPath = `subscriptions/${user.uid}`;
-    const unsubSubscription = onSnapshot(
-      doc(db, 'subscriptions', user.uid),
-      (snapshot) => {
-        if (!snapshot.exists()) {
-          setSubscription(null);
-          return;
-        }
-        setSubscription(snapshot.data() as FirestoreSubscription);
-      },
-      (error) => {
-        console.warn(`Firestore listener error (${subPath}):`, error);
-        if (isQuotaExceededMessage(error?.message || '')) {
-          setAuthError(
-            '일일 무료 데이터베이스 할당량을 초과했습니다. 내일 다시 시도해 주세요.'
-          );
-        }
-      }
-    );
-
-    const bookmarksPath = `users/${user.uid}/bookmarks`;
-    const bookmarksQuery = query(
-      collection(db, 'users', user.uid, 'bookmarks'),
-      where('uid', '==', user.uid)
-    );
-
-    const unsubBookmarks = onSnapshot(
-      bookmarksQuery,
-      (snapshot) => {
-        const docs = snapshot.docs
-          .map((item) => {
-            const data = item.data();
-            const savedAt = data.savedAt as Timestamp | undefined;
-            const savedMillis = savedAt?.toMillis?.() ?? 0;
-            const article: NewsArticle & { _savedMillis: number } = {
-              id: String(data.articleId || item.id),
-              category: data.category,
-              press: String(data.press || ''),
-              pressInitial: String(data.pressInitial || ''),
-              title: String(data.title || ''),
-              summary: String(data.summary || ''),
-              content: Array.isArray(data.content)
-                ? data.content.filter(
-                    (line): line is string => typeof line === 'string'
-                  )
-                : [],
-              publishedAt: String(data.publishedAt || ''),
-              publishedMinutesAgo: Number(data.publishedMinutesAgo ?? 0),
-              readMinutes: Number(data.readMinutes ?? 2),
-              chartRank: Number(data.chartRank ?? 1),
-              reporter: String(data.reporter || ''),
-              url: data.url ? String(data.url) : undefined,
-              imageUrl: data.imageUrl ? String(data.imageUrl) : undefined,
-              imageAlt: String(data.imageAlt || ''),
-              _savedMillis: savedMillis,
-            };
-            return article;
-          })
-          .sort((a, b) => b._savedMillis - a._savedMillis)
-          .map(({ _savedMillis: _omit, ...article }) => article);
-
-        setFirestoreBookmarks(docs);
-      },
-      (error) => {
-        console.warn(`Firestore listener error (${bookmarksPath}):`, error);
-      }
-    );
-
-    const watchlistPath = `users/${user.uid}/watchlist`;
-    const watchlistQuery = query(
-      collection(db, 'users', user.uid, 'watchlist'),
-      where('uid', '==', user.uid)
-    );
-
-    const unsubWatchlist = onSnapshot(
-      watchlistQuery,
-      (snapshot) => {
-        const items = snapshot.docs
-          .map((item) => {
-            const data = item.data();
-            return {
-              keywordId: String(data.keywordId || item.id),
-              keyword: String(data.keyword || ''),
-              createdAt: data.createdAt as Timestamp | undefined,
-            };
-          })
-          .filter((item) => Boolean(item.keyword))
-          .sort((a, b) => {
-            const aMs = a.createdAt?.toMillis?.() ?? 0;
-            const bMs = b.createdAt?.toMillis?.() ?? 0;
-            return bMs - aMs;
-          });
-        setWatchlistKeywords(items);
-      },
-      (error) => {
-        console.warn(`Firestore listener error (${watchlistPath}):`, error);
-      }
-    );
+    if (isNewSessionUser) {
+      void fetchUserBookmarksCount(user)
+        .then((count) => {
+          if (!isCancelled) {
+            setBookmarkCount(count);
+          }
+        })
+        .catch((err) => {
+          if (isCancelled) return;
+          const message = err instanceof Error ? err.message : '';
+          if (isQuotaExceededMessage(message)) {
+            setAuthError(
+              '일일 무료 데이터베이스 할당량을 초과했습니다. 내일 다시 시도해 주세요.'
+            );
+          }
+        });
+    }
 
     return () => {
       isCancelled = true;
-      unsubSubscription();
-      unsubBookmarks();
-      unsubWatchlist();
     };
   }, [authReady, user, isEmailVerified, authRevision]);
+
+  // Pro-gated watchlist fetch: never reads watchlist docs for free or unauthenticated accounts
+  useEffect(() => {
+    const isProActive =
+      membership.plan === 'pro' && membership.status === 'active';
+    if (!authReady || !user || !isEmailVerified || !isProActive) {
+      watchlistLoadedUidRef.current = null;
+      setWatchlistKeywords([]);
+      return;
+    }
+
+    if (watchlistLoadedUidRef.current === user.uid) {
+      return;
+    }
+
+    let cancelled = false;
+    watchlistLoadedUidRef.current = user.uid;
+    void fetchWatchlistKeywordsFromFirestore(user)
+      .then((items) => {
+        if (!cancelled) {
+          setWatchlistKeywords(items);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          watchlistLoadedUidRef.current = null;
+          console.warn('Unable to load watchlist keywords:', err);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    authReady,
+    user,
+    isEmailVerified,
+    membership.plan,
+    membership.status,
+  ]);
+
+  const ensureBookmarksLoaded = useCallback(async () => {
+    const currentUser = auth.currentUser;
+    if (!currentUser || !currentUser.emailVerified) return;
+    if (bookmarksLoaded || isLoadingBookmarks) return;
+
+    setIsLoadingBookmarks(true);
+    try {
+      const page = await fetchUserBookmarksPage(currentUser);
+      setFirestoreBookmarks(page.items);
+      lastBookmarkDocRef.current = page.lastDoc;
+      setHasMoreBookmarks(page.hasMore);
+      setBookmarksLoaded(true);
+      if (!page.hasMore) {
+        setBookmarkCount(page.items.length);
+      }
+    } finally {
+      setIsLoadingBookmarks(false);
+    }
+  }, [bookmarksLoaded, isLoadingBookmarks]);
+
+  const loadMoreBookmarks = useCallback(async () => {
+    const currentUser = auth.currentUser;
+    if (!currentUser || !currentUser.emailVerified) return;
+    if (!hasMoreBookmarks || isLoadingBookmarks) return;
+
+    setIsLoadingBookmarks(true);
+    try {
+      const page = await fetchUserBookmarksPage(currentUser, {
+        cursor: lastBookmarkDocRef.current,
+      });
+      setFirestoreBookmarks((prev) => {
+        const seen = new Set(prev.map((item) => item.id));
+        const next = page.items.filter((item) => !seen.has(item.id));
+        return [...prev, ...next];
+      });
+      lastBookmarkDocRef.current = page.lastDoc;
+      setHasMoreBookmarks(page.hasMore);
+    } finally {
+      setIsLoadingBookmarks(false);
+    }
+  }, [hasMoreBookmarks, isLoadingBookmarks]);
+
+  const saveBookmark = useCallback(
+    async (article: NewsArticle) => {
+      const currentUser = auth.currentUser;
+      if (!currentUser || !currentUser.emailVerified) return;
+
+      const wasLoaded = firestoreBookmarks.some(
+        (item) => item.id === article.id
+      );
+      const saved = await saveBookmarkToFirestore(currentUser, article);
+      setFirestoreBookmarks((prev) => [
+        saved,
+        ...prev.filter((item) => item.id !== saved.id),
+      ]);
+
+      if (!wasLoaded) {
+        if (bookmarksLoaded && !hasMoreBookmarks) {
+          setBookmarkCount((prev) => prev + 1);
+        } else {
+          void fetchUserBookmarksCount(currentUser)
+            .then(setBookmarkCount)
+            .catch(() => {});
+        }
+      }
+    },
+    [firestoreBookmarks, bookmarksLoaded, hasMoreBookmarks]
+  );
+
+  const removeBookmark = useCallback(
+    async (articleId: string) => {
+      const currentUser = auth.currentUser;
+      if (!currentUser || !currentUser.emailVerified) return;
+
+      const wasLoaded = firestoreBookmarks.some(
+        (item) => item.id === articleId
+      );
+      await removeBookmarkFromFirestore(currentUser, articleId);
+      setFirestoreBookmarks((prev) =>
+        prev.filter((item) => item.id !== articleId)
+      );
+
+      if (wasLoaded) {
+        setBookmarkCount((prev) => Math.max(0, prev - 1));
+      } else {
+        void fetchUserBookmarksCount(currentUser)
+          .then(setBookmarkCount)
+          .catch(() => {});
+      }
+    },
+    [firestoreBookmarks]
+  );
+
+  const batchRemoveBookmarks = useCallback(
+    async (articleIds: string[]) => {
+      const currentUser = auth.currentUser;
+      if (
+        !currentUser ||
+        !currentUser.emailVerified ||
+        articleIds.length === 0
+      ) {
+        return;
+      }
+
+      const uniqueIds = Array.from(new Set(articleIds));
+      await batchRemoveBookmarksFromFirestore(currentUser, uniqueIds);
+      const idSet = new Set(uniqueIds);
+      setFirestoreBookmarks((prev) =>
+        prev.filter((item) => !idSet.has(item.id))
+      );
+
+      if (bookmarksLoaded && !hasMoreBookmarks) {
+        setBookmarkCount((prev) => Math.max(0, prev - uniqueIds.length));
+      } else {
+        void fetchUserBookmarksCount(currentUser)
+          .then(setBookmarkCount)
+          .catch(() => {});
+      }
+    },
+    [bookmarksLoaded, hasMoreBookmarks]
+  );
+
+  const addWatchlistKeyword = useCallback(async (keyword: string) => {
+    const currentUser = auth.currentUser;
+    if (!currentUser || !currentUser.emailVerified) return;
+    const created = await addWatchlistKeywordToFirestore(currentUser, keyword);
+    setWatchlistKeywords((prev) =>
+      [
+        created,
+        ...prev.filter((item) => item.keywordId !== created.keywordId),
+      ].slice(0, 10)
+    );
+  }, []);
+
+  const removeWatchlistKeyword = useCallback(async (keywordId: string) => {
+    const currentUser = auth.currentUser;
+    if (!currentUser || !currentUser.emailVerified) return;
+    await removeWatchlistKeywordFromFirestore(currentUser, keywordId);
+    setWatchlistKeywords((prev) =>
+      prev.filter((item) => item.keywordId !== keywordId)
+    );
+  }, []);
 
   const signInWithGoogle = useCallback(async (): Promise<User | null> => {
     setIsSigningIn(true);
@@ -490,7 +679,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       const result = await signInWithPopup(auth, googleAuthProvider);
       if (result.user && result.user.emailVerified) {
-        await ensureUserProfile(result.user);
+        await ensureUserProfile(result.user).catch(() => {});
       }
       setIsAuthModalOpen(false);
       return result.user;
@@ -545,7 +734,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           setAuthRevision((r) => r + 1);
           return { ok: true, needsVerification: true };
         }
-        await ensureUserProfile(cred.user);
+        await ensureUserProfile(cred.user).catch(() => {});
         setAuthRevision((r) => r + 1);
         setIsAuthModalOpen(false);
         return { ok: true, needsVerification: false };
@@ -678,6 +867,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const signOutUser = useCallback(async () => {
     setAuthError(null);
+    clearCachedUserProfile();
     await signOut(auth);
   }, []);
 
@@ -706,12 +896,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         isEmailAuthDisabledInConsole,
         subscription,
         firestoreBookmarks,
+        bookmarkCount,
+        bookmarksLoaded,
+        hasMoreBookmarks,
+        isLoadingBookmarks,
         watchlistKeywords,
         membership,
         isMembershipLoading,
         checkoutNotice,
         clearCheckoutNotice,
         refreshMembership,
+        refreshSubscription,
+        ensureBookmarksLoaded,
+        loadMoreBookmarks,
+        saveBookmark,
+        removeBookmark,
+        batchRemoveBookmarks,
+        addWatchlistKeyword,
+        removeWatchlistKeyword,
         openAuthModal,
         closeAuthModal,
         signInWithGoogle,

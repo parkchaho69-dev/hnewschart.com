@@ -7,16 +7,19 @@ import {
   Eye,
   EyeOff,
   FileText,
+  Globe,
   Image as ImageIcon,
   Layers,
   Link2,
   LogIn,
   ShieldCheck,
+  Sparkles,
   Trash2,
   X,
   Youtube,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { DEFAULT_UPLOAD_SLOT_1 } from '../data/uploadSpaceDefaults';
 import {
   FirestoreUploadSlot,
   UPLOAD_SLOT_CATEGORIES,
@@ -127,6 +130,7 @@ export function UploadSpaceModal({
 
   const [isSaving, setIsSaving] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
+  const [isInspectingUrl, setIsInspectingUrl] = useState(false);
   const [imagePreviewError, setImagePreviewError] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
@@ -145,7 +149,11 @@ export function UploadSpaceModal({
         setAuthor(existing.author || 'H뉴스차트 편집부');
         setBody(existing.body);
         setMediaType(existing.mediaType);
-        setImageUrl(existing.mediaType === 'image' ? existing.imageUrl : '');
+        setImageUrl(
+          existing.mediaType === 'image' || existing.mediaType === 'embed'
+            ? existing.imageUrl
+            : ''
+        );
         setYoutubeInput(
           existing.mediaType === 'youtube' && existing.youtubeId
             ? `https://youtu.be/${existing.youtubeId}`
@@ -178,10 +186,22 @@ export function UploadSpaceModal({
       setIsLoadingSlots(true);
       setErrorMsg(null);
       try {
-        const list = await fetchAllUploadSlotsForAdmin();
+        const [list, stateData] = await Promise.all([
+          fetchAllUploadSlotsForAdmin(),
+          fetch('/api/upload-space/default-state')
+            .then((r) => (r.ok ? r.json() : { defaultSlot1Dismissed: false }))
+            .catch(() => ({ defaultSlot1Dismissed: false })),
+        ]);
         const nextMap: Record<number, FirestoreUploadSlot> = {};
         for (const item of list) {
           nextMap[item.slotNumber] = item;
+        }
+        const dismissed = Boolean(
+          (stateData as { defaultSlot1Dismissed?: unknown })
+            ?.defaultSlot1Dismissed
+        );
+        if (!dismissed && !nextMap[1]) {
+          nextMap[1] = DEFAULT_UPLOAD_SLOT_1;
         }
         setSlotsByNumber(nextMap);
         populateFormForSlot(targetSlotNum, nextMap);
@@ -238,6 +258,72 @@ export function UploadSpaceModal({
     (s) => s.published
   ).length;
 
+  const markDefaultSlot1Dismissed = async () => {
+    if (!user) return;
+    try {
+      const idToken = await user.getIdToken();
+      await fetch('/api/upload-space/default-state', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${idToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ defaultSlot1Dismissed: true }),
+      });
+    } catch {
+      // Non-fatal
+    }
+  };
+
+  const handleInspectEmbedUrl = async () => {
+    if (!user || isInspectingUrl) return;
+    const raw = linkUrl.trim();
+    if (!/^https?:\/\//i.test(raw)) {
+      setErrorMsg('먼저 https:// 또는 http://로 시작하는 웹앱 주소를 입력해 주세요.');
+      return;
+    }
+    setIsInspectingUrl(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      const idToken = await user.getIdToken();
+      const res = await fetch('/api/upload-space/inspect-url', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${idToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ url: raw }),
+      });
+      const data = (await res.json()) as {
+        title?: string;
+        description?: string;
+        imageUrl?: string;
+        linkUrl?: string;
+        error?: string;
+      };
+      if (!res.ok) {
+        throw new Error(data.error || '웹앱 정보를 불러오지 못했습니다.');
+      }
+      if (data.title && !title.trim()) setTitle(data.title);
+      if (data.description && !body.trim()) setBody(data.description);
+      if (data.imageUrl) {
+        setImagePreviewError(false);
+        setImageUrl(data.imageUrl);
+      }
+      if (data.linkUrl) setLinkUrl(data.linkUrl);
+      setSuccessMsg('웹페이지 제목·설명·아이콘 정보를 자동으로 불러왔습니다.');
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : '웹페이지 정보를 불러오지 못했습니다.'
+      );
+    } finally {
+      setIsInspectingUrl(false);
+    }
+  };
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
@@ -253,6 +339,10 @@ export function UploadSpaceModal({
     }
     if (mediaType === 'youtube' && !parsedYoutubeId) {
       setErrorMsg('올바른 유튜브 영상 링크 또는 11자리 영상 ID를 입력해 주세요.');
+      return;
+    }
+    if (mediaType === 'embed' && !/^https?:\/\//i.test(linkUrl.trim())) {
+      setErrorMsg('임베드할 웹앱/서비스 URL(https:// 또는 http://)을 입력해 주세요.');
       return;
     }
     if (linkUrl.trim() && !/^https?:\/\//i.test(linkUrl.trim())) {
@@ -275,12 +365,17 @@ export function UploadSpaceModal({
         body: body.trim(),
         author: author.trim() || 'H뉴스차트 편집부',
         mediaType,
-        imageUrl: mediaType === 'image' ? imageUrl.trim() : '',
+        imageUrl:
+          mediaType === 'image' || mediaType === 'embed' ? imageUrl.trim() : '',
         youtubeId: mediaType === 'youtube' ? parsedYoutubeId : '',
         linkUrl: linkUrl.trim(),
         rightsConfirmed: true,
         published,
       });
+
+      if (selectedSlot === 1) {
+        await markDefaultSlot1Dismissed();
+      }
 
       setSlotsByNumber((prev) => ({
         ...prev,
@@ -306,6 +401,9 @@ export function UploadSpaceModal({
     setSuccessMsg(null);
     try {
       await deleteUploadSlotFromFirestore(selectedSlot);
+      if (selectedSlot === 1) {
+        await markDefaultSlot1Dismissed();
+      }
       const nextMap = { ...slotsByNumber };
       delete nextMap[selectedSlot];
       setSlotsByNumber(nextMap);
@@ -614,12 +712,13 @@ export function UploadSpaceModal({
                   <span className="mb-1.5 block text-xs font-semibold text-neutral-700">
                     미디어 첨부 (선택 · 권리 확보 자료만 사용)
                   </span>
-                  <div className="grid grid-cols-3 gap-2">
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                     {(
                       [
                         { key: 'none', label: '텍스트만', icon: FileText },
                         { key: 'image', label: '이미지 URL', icon: ImageIcon },
                         { key: 'youtube', label: '유튜브 영상', icon: Youtube },
+                        { key: 'embed', label: '웹앱 임베드', icon: Globe },
                       ] as const
                     ).map(({ key, label, icon: Icon }) => {
                       const active = mediaType === key;
@@ -640,6 +739,64 @@ export function UploadSpaceModal({
                       );
                     })}
                   </div>
+
+                  {mediaType === 'embed' && (
+                    <div className="mt-2.5 space-y-2.5 rounded-lg border border-[#4285F4]/30 bg-white p-3">
+                      <div>
+                        <label
+                          htmlFor="upload-slot-embed-url"
+                          className="mb-1 block text-xs font-semibold text-neutral-700"
+                        >
+                          실행·임베드할 웹앱 URL <span className="text-red-500">*</span>
+                        </label>
+                        <div className="flex flex-col gap-2 sm:flex-row">
+                          <input
+                            id="upload-slot-embed-url"
+                            type="url"
+                            maxLength={1024}
+                            value={linkUrl}
+                            onChange={(e) => setLinkUrl(e.target.value)}
+                            placeholder="https://service-397502498371.asia-east1.run.app"
+                            className="min-h-[38px] flex-1 rounded-lg border border-neutral-300 bg-white px-3 text-xs text-neutral-900 focus:border-[#1A73E8] focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            disabled={isInspectingUrl}
+                            onClick={() => void handleInspectEmbedUrl()}
+                            className="inline-flex min-h-[38px] shrink-0 items-center justify-center gap-1.5 rounded-lg border border-[#4285F4]/40 bg-[#E8F0FE] px-3 text-xs font-semibold text-[#1A73E8] hover:bg-[#D2E3FC] disabled:opacity-50"
+                          >
+                            <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>
+                              {isInspectingUrl
+                                ? '불러오는 중...'
+                                : '제목·아이콘 자동 불러오기'}
+                            </span>
+                          </button>
+                        </div>
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="upload-slot-embed-icon"
+                          className="mb-1 block text-xs font-medium text-neutral-600"
+                        >
+                          카드 대표 아이콘 / 썸네일 URL (선택)
+                        </label>
+                        <input
+                          id="upload-slot-embed-icon"
+                          type="url"
+                          maxLength={1024}
+                          value={imageUrl}
+                          onChange={(e) => {
+                            setImagePreviewError(false);
+                            setImageUrl(e.target.value);
+                          }}
+                          placeholder="https://.../apple-touch-icon.png"
+                          className="min-h-[38px] w-full rounded-lg border border-neutral-300 bg-white px-3 text-xs text-neutral-900 focus:border-[#1A73E8] focus:outline-none"
+                        />
+                      </div>
+                    </div>
+                  )}
 
                   {mediaType === 'image' && (
                     <div className="mt-2.5 space-y-2">

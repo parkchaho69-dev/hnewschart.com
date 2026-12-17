@@ -27,8 +27,22 @@ export interface TossConfirmResponse {
   };
 }
 
-export const PRO_MEMBERSHIP_PRICE_KRW = 4900;
-export const PRO_MEMBERSHIP_ORDER_NAME = 'H뉴스차트 Pro 멤버십 (30일)';
+export const PRO_MEMBERSHIP_PRICE_USD = 10;
+export const PRO_MEMBERSHIP_FALLBACK_USD_KRW = 1450;
+export const PRO_MEMBERSHIP_ORDER_NAME = 'H뉴스차트 Pro 멤버십 (30일 · $10)';
+
+export function computeProMembershipPriceKrw(
+  usdKrwRate?: number | null
+): number {
+  const rate =
+    typeof usdKrwRate === 'number' &&
+    Number.isFinite(usdKrwRate) &&
+    usdKrwRate >= 800 &&
+    usdKrwRate <= 3000
+      ? usdKrwRate
+      : PRO_MEMBERSHIP_FALLBACK_USD_KRW;
+  return Math.round((PRO_MEMBERSHIP_PRICE_USD * rate) / 100) * 100;
+}
 
 export function getTossClientKey(): string {
   return (

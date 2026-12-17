@@ -133,7 +133,7 @@ export const DIRTY_DOZEN_SCENARIOS: DirtyDozenScenario[] = [
     operation: 'create',
     expectedOutcome: 'PERMISSION_DENIED',
     auth: { uid: 'user_without_profile', email: 'noprofile@example.com', emailVerified: true },
-    invariantRule: 'hasParentUser(userId) enforces parent /users/{userId} exists',
+    invariantRule: 'hasParentUserOrBatchParent(userId) enforces existing or atomic batch parent /users/{userId}',
   },
   {
     id: 11,

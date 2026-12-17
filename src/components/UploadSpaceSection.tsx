@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
   ExternalLink,
+  Globe,
   Layers,
   Play,
   PlusCircle,
@@ -10,6 +11,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
+import { DEFAULT_UPLOAD_SLOT_1 } from '../data/uploadSpaceDefaults';
 import {
   FirestoreUploadSlot,
   fetchPublishedUploadSlots,
@@ -203,10 +205,23 @@ export function UploadSpaceSection({
   useEffect(() => {
     let cancelled = false;
     setIsLoading(true);
-    fetchPublishedUploadSlots()
-      .then((list) => {
+    Promise.all([
+      fetchPublishedUploadSlots(),
+      fetch('/api/upload-space/default-state')
+        .then((r) => (r.ok ? r.json() : { defaultSlot1Dismissed: false }))
+        .catch(() => ({ defaultSlot1Dismissed: false })),
+    ])
+      .then(([list, stateData]) => {
         if (!cancelled) {
-          setSlots(list);
+          const dismissed = Boolean(
+            (stateData as { defaultSlot1Dismissed?: unknown })
+              ?.defaultSlot1Dismissed
+          );
+          const merged =
+            !dismissed && !list.some((s) => s.slotNumber === 1)
+              ? [DEFAULT_UPLOAD_SLOT_1, ...list]
+              : list;
+          setSlots(merged);
           setFailedThumbIds({});
         }
       })
@@ -304,9 +319,11 @@ export function UploadSpaceSection({
         ) : (
           <div className={`mt-5 grid gap-4 ${gridColsClass}`}>
             {slots.map((slot) => {
+              const isEmbed = slot.mediaType === 'embed' && Boolean(slot.linkUrl);
               const hasThumbnail =
                 !failedThumbIds[slot.id] &&
-                ((slot.mediaType === 'image' && Boolean(slot.imageUrl)) ||
+                (((slot.mediaType === 'image' || slot.mediaType === 'embed') &&
+                  Boolean(slot.imageUrl)) ||
                   (slot.mediaType === 'youtube' && Boolean(slot.youtubeId)));
 
               const thumbSrc =
@@ -327,37 +344,60 @@ export function UploadSpaceSection({
                   tabIndex={0}
                   role="button"
                   className={`group flex cursor-pointer overflow-hidden rounded-xl border border-neutral-200 bg-white transition-all duration-150 hover:border-[#4285F4] hover:shadow-[0_6px_20px_rgba(17,24,39,0.06)] focus-visible:outline-2 focus-visible:outline-[#1A73E8] ${
-                    isSingleFeatured && hasThumbnail
+                    isSingleFeatured && (hasThumbnail || isEmbed)
                       ? 'flex-col sm:flex-row'
                       : 'flex-col'
                   }`}
                 >
-                  {hasThumbnail ? (
+                  {hasThumbnail || isEmbed ? (
                     <div
-                      className={`relative aspect-[16/9] overflow-hidden bg-neutral-100 ${
+                      className={`relative aspect-[16/9] overflow-hidden ${
+                        isEmbed
+                          ? 'flex items-center justify-center bg-gradient-to-br from-slate-900 via-slate-800 to-[#1e293b]'
+                          : 'bg-neutral-100'
+                      } ${
                         isSingleFeatured
                           ? 'w-full border-b border-neutral-100 sm:w-[320px] sm:shrink-0 sm:border-r sm:border-b-0'
                           : 'w-full border-b border-neutral-100'
                       }`}
                     >
-                      <img
-                        src={thumbSrc}
-                        alt={slot.title}
-                        loading="lazy"
-                        onError={() =>
-                          setFailedThumbIds((prev) => ({
-                            ...prev,
-                            [slot.id]: true,
-                          }))
-                        }
-                        className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
-                      />
+                      {hasThumbnail ? (
+                        <img
+                          src={thumbSrc}
+                          alt={slot.title}
+                          loading="lazy"
+                          onError={() =>
+                            setFailedThumbIds((prev) => ({
+                              ...prev,
+                              [slot.id]: true,
+                            }))
+                          }
+                          className={
+                            isEmbed
+                              ? 'h-24 w-24 rounded-2xl object-contain shadow-lg ring-1 ring-white/15 transition-transform duration-300 group-hover:scale-105'
+                              : 'h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]'
+                          }
+                        />
+                      ) : (
+                        <div className="flex flex-col items-center gap-1.5 text-slate-200">
+                          <Globe className="h-9 w-9 text-sky-400" aria-hidden="true" />
+                          <span className="max-w-[220px] truncate text-[11px] font-medium text-slate-300">
+                            {slot.linkUrl.replace(/^https?:\/\//i, '')}
+                          </span>
+                        </div>
+                      )}
                       {slot.mediaType === 'youtube' && (
                         <span className="absolute right-2.5 bottom-2.5 flex h-8 w-8 items-center justify-center rounded-full bg-black/75 text-white">
                           <Play
                             className="ml-0.5 h-3.5 w-3.5 fill-current"
                             aria-hidden="true"
                           />
+                        </span>
+                      )}
+                      {isEmbed && (
+                        <span className="absolute right-2.5 bottom-2.5 inline-flex items-center gap-1 rounded-md bg-[#1A73E8] px-2 py-1 text-[11px] font-bold text-white shadow">
+                          <Globe className="h-3 w-3" aria-hidden="true" />
+                          <span>{lang === 'ko' ? '앱 실행' : 'Launch App'}</span>
                         </span>
                       )}
                       <span className="absolute top-2.5 left-2.5 rounded bg-neutral-900/80 px-2 py-0.5 text-[11px] font-bold text-white tabular-nums">
@@ -441,7 +481,9 @@ export function UploadSpaceSection({
           onClick={() => setActiveSlot(null)}
         >
           <div
-            className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl bg-white shadow-2xl sm:rounded-2xl"
+            className={`flex max-h-[92vh] w-full flex-col overflow-hidden rounded-t-2xl bg-white shadow-2xl sm:rounded-2xl ${
+              activeSlot.mediaType === 'embed' ? 'max-w-5xl' : 'max-w-2xl'
+            }`}
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between border-b border-neutral-200 px-5 py-3.5 sm:px-6">
@@ -476,6 +518,34 @@ export function UploadSpaceSection({
                 {copy.updatedPrefix} {formatDateLabel(activeSlot.updatedAt)} ·{' '}
                 {copy.detailSubtitle}
               </p>
+
+              {activeSlot.mediaType === 'embed' && activeSlot.linkUrl && (
+                <div className="my-5 overflow-hidden rounded-xl border border-neutral-200 bg-neutral-950 shadow-inner">
+                  <div className="flex items-center justify-between border-b border-neutral-800 bg-neutral-900 px-3.5 py-2 text-[11px] text-neutral-300">
+                    <span className="flex items-center gap-1.5 truncate font-mono">
+                      <Globe className="h-3.5 w-3.5 shrink-0 text-sky-400" aria-hidden="true" />
+                      <span className="truncate">{activeSlot.linkUrl}</span>
+                    </span>
+                    <a
+                      href={activeSlot.linkUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex shrink-0 items-center gap-1 font-semibold text-sky-400 hover:underline"
+                    >
+                      <span>{lang === 'ko' ? '새 창에서 크게 열기' : 'Open Fullscreen'}</span>
+                      <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                    </a>
+                  </div>
+                  <iframe
+                    key={activeSlot.linkUrl}
+                    src={activeSlot.linkUrl}
+                    title={activeSlot.title}
+                    referrerPolicy="strict-origin-when-cross-origin"
+                    allow="camera; clipboard-read; clipboard-write; fullscreen"
+                    className="h-[62vh] min-h-[420px] w-full border-0 bg-neutral-950"
+                  />
+                </div>
+              )}
 
               {activeSlot.mediaType === 'youtube' && activeSlot.youtubeId && (
                 <div className="my-5 aspect-video w-full overflow-hidden rounded-xl border border-neutral-200 bg-black">

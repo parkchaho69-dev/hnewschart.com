@@ -1,29 +1,43 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   Copy,
   Crown,
   Download,
+  ExternalLink,
+  FileText,
   KeyRound,
   Layers,
   Megaphone,
+  Plus,
+  RefreshCw,
   Search,
   Trash2,
   Users,
   X,
 } from 'lucide-react';
-import { Timestamp, collection, onSnapshot } from 'firebase/firestore';
+import {
+  DocumentData,
+  QueryDocumentSnapshot,
+  Timestamp,
+} from 'firebase/firestore';
 import { useAuth } from '../context/AuthContext';
 import { NEWS_CATEGORIES } from '../data/news';
 import {
   FirestoreSubscription,
-  OperationType,
+  SUBSCRIPTIONS_PAGE_SIZE,
+  SubscriptionStatsSummary,
+  adminBatchDeleteSubscriptions,
+  adminBatchSetSubscriptionsActive,
   adminDeleteSubscription,
   adminSetSubscriptionActive,
-  db,
-  handleFirestoreError,
+  fetchAllSubscriptionsForExport,
+  fetchSubscriptionStatsFromFirestore,
+  fetchSubscriptionsPage,
 } from '../lib/firebase';
+import { InvoiceRecord } from '../types/invoice';
 import { NewsCategory } from '../types/news';
+import { InvoiceModal } from './InvoiceModal';
 
 interface AdminSubscribersModalProps {
   isOpen: boolean;
@@ -38,6 +52,8 @@ interface AdminMembershipRecord {
   plan: 'free' | 'pro';
   status: 'inactive' | 'active' | 'canceled' | 'past_due';
   source: 'toss' | 'stripe' | 'admin';
+  latestReceiptUrl?: string;
+  latestInvoiceId?: string;
   currentPeriodEnd?: string;
   updatedAt: string;
 }
@@ -103,8 +119,8 @@ const SECRET_GUIDE_ITEMS: Array<{
   {
     group: '사업자 정보 (푸터)',
     keyName: 'VITE_BIZ_ECOM_NO',
-    example: '제 2026-경기시흥-0000 호',
-    note: '통신판매업 신고번호 (정부24 발급 후 입력)',
+    example: '제 2026-경기시흥-2888 호',
+    note: '통신판매업 신고번호 (발급 반영됨)',
   },
   {
     group: '사업자 정보 (푸터)',
@@ -134,11 +150,54 @@ export function AdminSubscribersModal({
 }: AdminSubscribersModalProps) {
   const { user, authReady, isAdmin, membership, refreshMembership } = useAuth();
   const [activeTab, setActiveTab] = useState<
-    'subscribers' | 'memberships' | 'secrets'
+    'subscribers' | 'memberships' | 'invoices' | 'secrets'
   >('memberships');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [subscribers, setSubscribers] = useState<FirestoreSubscription[]>([]);
+  const [subStats, setSubStats] = useState<SubscriptionStatsSummary>({
+    total: 0,
+    active: 0,
+    byCategory: {
+      전체: 0,
+      정치: 0,
+      경제: 0,
+      'IT/과학': 0,
+      사회: 0,
+    },
+  });
+  const [categoryFilter, setCategoryFilter] = useState<NewsCategory | 'ALL'>(
+    'ALL'
+  );
+  const [activeFilter, setActiveFilter] = useState<
+    'all' | 'active' | 'inactive'
+  >('all');
+  const [hasMoreSubs, setHasMoreSubs] = useState(false);
+  const [isLoadingMoreSubs, setIsLoadingMoreSubs] = useState(false);
+  const [isExportingCsv, setIsExportingCsv] = useState(false);
+  const [selectedUids, setSelectedUids] = useState<Set<string>>(new Set());
+  const [confirmBatchDelete, setConfirmBatchDelete] = useState(false);
+  const [isBatchBusy, setIsBatchBusy] = useState(false);
+  const lastSubDocRef = useRef<QueryDocumentSnapshot<DocumentData> | null>(
+    null
+  );
+
   const [memberships, setMemberships] = useState<AdminMembershipRecord[]>([]);
+  const [invoices, setInvoices] = useState<InvoiceRecord[]>([]);
+  const [isLoadingInvoices, setIsLoadingInvoices] = useState(false);
+  const [isIssuingInvoice, setIsIssuingInvoice] = useState(false);
+  const [activeInvoice, setActiveInvoice] = useState<InvoiceRecord | null>(null);
+  const [invEmail, setInvEmail] = useState('');
+  const [invName, setInvName] = useState('');
+  const [invBizNo, setInvBizNo] = useState('');
+  const [invItem, setInvItem] = useState('H뉴스차트 Pro 멤버십 (30일)');
+  const [invCurrency, setInvCurrency] = useState<'KRW' | 'USD'>('KRW');
+  const [invAmountKrw, setInvAmountKrw] = useState('14500');
+  const [invAmountUsd, setInvAmountUsd] = useState('10');
+  const [invMethod, setInvMethod] = useState('계좌이체');
+  const [invPeriodDays, setInvPeriodDays] = useState('30');
+  const [invNote, setInvNote] = useState('');
+  const [invUid, setInvUid] = useState('');
+
   const [tossConfigured, setTossConfigured] = useState(false);
   const [stripeConfigured, setStripeConfigured] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
@@ -151,7 +210,7 @@ export function AdminSubscribersModal({
   useEffect(() => {
     if (!isOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape' && !activeInvoice) onClose();
     };
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
@@ -161,7 +220,7 @@ export function AdminSubscribersModal({
       document.body.style.overflow = prevOverflow;
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [isOpen, onClose]);
+  }, [isOpen, onClose, activeInvoice]);
 
   const loadAdminMemberships = useCallback(async () => {
     if (!user || !isAdmin) return;
@@ -193,38 +252,113 @@ export function AdminSubscribersModal({
     }
   }, [user, isAdmin]);
 
+  const loadAdminInvoices = useCallback(async () => {
+    if (!user || !isAdmin) return;
+    setIsLoadingInvoices(true);
+    try {
+      const idToken = await user.getIdToken();
+      const res = await fetch('/api/admin/invoices', {
+        headers: { Authorization: `Bearer ${idToken}` },
+      });
+      if (!res.ok) {
+        throw new Error('인보이스 내역을 불러오지 못했습니다.');
+      }
+      const data = (await res.json()) as { invoices?: InvoiceRecord[] };
+      setInvoices(Array.isArray(data.invoices) ? data.invoices : []);
+    } catch (err) {
+      setActionError(
+        err instanceof Error
+          ? err.message
+          : '인보이스 조회 중 오류가 발생했습니다.'
+      );
+    } finally {
+      setIsLoadingInvoices(false);
+    }
+  }, [user, isAdmin]);
+
+  const refreshSubscriptionStats = useCallback(async () => {
+    if (!isAdmin) return;
+    try {
+      const summary = await fetchSubscriptionStatsFromFirestore();
+      setSubStats(summary);
+    } catch {
+      // Non-fatal: table items still load
+    }
+  }, [isAdmin]);
+
+  const loadFirstSubscribersPage = useCallback(async () => {
+    if (!isAdmin) return;
+    setIsLoading(true);
+    setActionError(null);
+    lastSubDocRef.current = null;
+    try {
+      const page = await fetchSubscriptionsPage({
+        pageSize: SUBSCRIPTIONS_PAGE_SIZE,
+        categoryFilter,
+        activeFilter,
+      });
+      setSubscribers(page.items);
+      lastSubDocRef.current = page.lastDoc;
+      setHasMoreSubs(page.hasMore);
+      setSelectedUids(new Set());
+      setConfirmBatchDelete(false);
+    } catch {
+      setActionError('구독자 목록을 불러오지 못했습니다.');
+    } finally {
+      setIsLoading(false);
+    }
+  }, [isAdmin, categoryFilter, activeFilter]);
+
+  const loadMoreSubscribers = useCallback(async () => {
+    if (!isAdmin || !hasMoreSubs || isLoadingMoreSubs) return;
+    setIsLoadingMoreSubs(true);
+    try {
+      const page = await fetchSubscriptionsPage({
+        pageSize: SUBSCRIPTIONS_PAGE_SIZE,
+        cursor: lastSubDocRef.current,
+        categoryFilter,
+        activeFilter,
+      });
+      setSubscribers((prev) => {
+        const seen = new Set(prev.map((item) => item.uid));
+        const next = page.items.filter((item) => !seen.has(item.uid));
+        return [...prev, ...next];
+      });
+      lastSubDocRef.current = page.lastDoc;
+      setHasMoreSubs(page.hasMore);
+    } catch {
+      setActionError('추가 구독자 목록을 불러오지 못했습니다.');
+    } finally {
+      setIsLoadingMoreSubs(false);
+    }
+  }, [isAdmin, hasMoreSubs, isLoadingMoreSubs, categoryFilter, activeFilter]);
+
   useEffect(() => {
     if (!isOpen || !authReady || !isAdmin) {
       setSubscribers([]);
       setMemberships([]);
+      setInvoices([]);
+      setSelectedUids(new Set());
+      lastSubDocRef.current = null;
       return;
     }
 
-    setIsLoading(true);
-    setActionError(null);
     void loadAdminMemberships();
+    void loadAdminInvoices();
+    void refreshSubscriptionStats();
+  }, [
+    isOpen,
+    authReady,
+    isAdmin,
+    loadAdminMemberships,
+    loadAdminInvoices,
+    refreshSubscriptionStats,
+  ]);
 
-    const unsubscribe = onSnapshot(
-      collection(db, 'subscriptions'),
-      (snapshot) => {
-        const items = snapshot.docs
-          .map((docSnap) => docSnap.data() as FirestoreSubscription)
-          .sort((a, b) => {
-            const aTime = a.updatedAt?.toMillis?.() ?? 0;
-            const bTime = b.updatedAt?.toMillis?.() ?? 0;
-            return bTime - aTime;
-          });
-        setSubscribers(items);
-        setIsLoading(false);
-      },
-      (error) => {
-        setIsLoading(false);
-        handleFirestoreError(error, OperationType.LIST, 'subscriptions');
-      }
-    );
-
-    return () => unsubscribe();
-  }, [isOpen, authReady, isAdmin, loadAdminMemberships]);
+  useEffect(() => {
+    if (!isOpen || !authReady || !isAdmin) return;
+    void loadFirstSubscribersPage();
+  }, [isOpen, authReady, isAdmin, loadFirstSubscribersPage]);
 
   const membershipByUid = useMemo(() => {
     const map = new Map<string, AdminMembershipRecord>();
@@ -246,37 +380,65 @@ export function AdminSubscribersModal({
   }, [subscribers, search]);
 
   const stats = useMemo(() => {
-    const activeCount = subscribers.filter((s) => s.active).length;
     const proCount = memberships.filter(
       (m) => m.plan === 'pro' && m.status === 'active'
     ).length;
-    const byCategory: Record<NewsCategory, number> = {
-      전체: 0,
-      정치: 0,
-      경제: 0,
-      'IT/과학': 0,
-      사회: 0,
-    };
-    for (const s of subscribers) {
-      if (s.active && s.category in byCategory) {
-        byCategory[s.category] += 1;
-      }
-    }
     return {
-      total: subscribers.length,
-      active: activeCount,
+      total: subStats.total,
+      active: subStats.active,
       pro: proCount,
-      byCategory,
+      byCategory: subStats.byCategory,
     };
-  }, [subscribers, memberships]);
+  }, [subStats, memberships]);
 
   if (!isOpen || !isAdmin) return null;
+
+  const allVisibleSelected =
+    filteredSubscribers.length > 0 &&
+    filteredSubscribers.every((item) => selectedUids.has(item.uid));
+
+  const toggleSelectAllVisible = () => {
+    setSelectedUids((prev) => {
+      const next = new Set(prev);
+      if (allVisibleSelected) {
+        for (const item of filteredSubscribers) {
+          next.delete(item.uid);
+        }
+      } else {
+        for (const item of filteredSubscribers) {
+          next.add(item.uid);
+        }
+      }
+      return next;
+    });
+  };
+
+  const toggleSelectOne = (uid: string) => {
+    setSelectedUids((prev) => {
+      const next = new Set(prev);
+      if (next.has(uid)) {
+        next.delete(uid);
+      } else {
+        next.add(uid);
+      }
+      return next;
+    });
+  };
 
   const handleToggleActive = async (item: FirestoreSubscription) => {
     setBusyUid(item.uid);
     setActionError(null);
+    const nextActive = !item.active;
     try {
-      await adminSetSubscriptionActive(item.uid, !item.active);
+      await adminSetSubscriptionActive(item.uid, nextActive);
+      setSubscribers((prev) =>
+        prev.map((row) =>
+          row.uid === item.uid
+            ? { ...row, active: nextActive, updatedAt: Timestamp.now() }
+            : row
+        )
+      );
+      void refreshSubscriptionStats();
     } catch {
       setActionError('구독 상태를 변경하지 못했습니다.');
     } finally {
@@ -289,11 +451,61 @@ export function AdminSubscribersModal({
     setActionError(null);
     try {
       await adminDeleteSubscription(uid);
+      setSubscribers((prev) => prev.filter((row) => row.uid !== uid));
+      setSelectedUids((prev) => {
+        const next = new Set(prev);
+        next.delete(uid);
+        return next;
+      });
       setConfirmDeleteUid(null);
+      void refreshSubscriptionStats();
     } catch {
       setActionError('구독자 기록을 삭제하지 못했습니다.');
     } finally {
       setBusyUid(null);
+    }
+  };
+
+  const handleBatchActive = async (active: boolean) => {
+    const uids = Array.from(selectedUids);
+    if (uids.length === 0) return;
+    setIsBatchBusy(true);
+    setActionError(null);
+    try {
+      await adminBatchSetSubscriptionsActive(uids, active);
+      const idSet = new Set(uids);
+      setSubscribers((prev) =>
+        prev.map((row) =>
+          idSet.has(row.uid)
+            ? { ...row, active, updatedAt: Timestamp.now() }
+            : row
+        )
+      );
+      setSelectedUids(new Set());
+      void refreshSubscriptionStats();
+    } catch {
+      setActionError('선택한 구독자 상태를 일괄 변경하지 못했습니다.');
+    } finally {
+      setIsBatchBusy(false);
+    }
+  };
+
+  const handleBatchDelete = async () => {
+    const uids = Array.from(selectedUids);
+    if (uids.length === 0) return;
+    setIsBatchBusy(true);
+    setActionError(null);
+    try {
+      await adminBatchDeleteSubscriptions(uids);
+      const idSet = new Set(uids);
+      setSubscribers((prev) => prev.filter((row) => !idSet.has(row.uid)));
+      setSelectedUids(new Set());
+      setConfirmBatchDelete(false);
+      void refreshSubscriptionStats();
+    } catch {
+      setActionError('선택한 구독자 기록을 일괄 삭제하지 못했습니다.');
+    } finally {
+      setIsBatchBusy(false);
     }
   };
 
@@ -338,43 +550,164 @@ export function AdminSubscribersModal({
     }
   };
 
-  const handleExportCsv = () => {
-    const headers = [
-      'UID',
-      'Email',
-      'Name',
-      'Category',
-      'NewsletterActive',
-      'MembershipPlan',
-      'UpdatedAt',
-    ];
-    const rows = filteredSubscribers.map((item) => {
-      const mem = membershipByUid.get(item.uid);
-      const isPro = mem?.plan === 'pro' && mem.status === 'active';
-      return [
-        escapeCsvCell(item.uid),
-        escapeCsvCell(item.email),
-        escapeCsvCell(item.displayName),
-        escapeCsvCell(item.category),
-        escapeCsvCell(item.active ? 'ACTIVE' : 'INACTIVE'),
-        escapeCsvCell(isPro ? 'PRO' : 'BASIC'),
-        escapeCsvCell(formatTimestamp(item.updatedAt)),
-      ];
-    });
+  const handleOpenIssueFormForMember = (
+    targetEmail: string,
+    targetUid?: string,
+    existingInvoiceId?: string
+  ) => {
+    if (existingInvoiceId) {
+      const found = invoices.find((inv) => inv.id === existingInvoiceId);
+      if (found) {
+        setActiveInvoice(found);
+        return;
+      }
+    }
+    setInvEmail(targetEmail);
+    setInvUid(targetUid || '');
+    setInvName(targetEmail.split('@')[0] || '');
+    setActiveTab('invoices');
+  };
 
-    const csvContent =
-      '\uFEFF' + [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `hnewschart-subscribers-${new Date()
-      .toISOString()
-      .slice(0, 10)}.csv`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+  const handleCreateInvoice = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user || isIssuingInvoice) return;
+    setIsIssuingInvoice(true);
+    setActionError(null);
+    try {
+      const idToken = await user.getIdToken();
+      const res = await fetch('/api/admin/invoices', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${idToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          uid: invUid || undefined,
+          email: invEmail.trim(),
+          customerName: invName.trim(),
+          customerBizNo: invBizNo.trim(),
+          itemName: invItem.trim(),
+          currency: invCurrency,
+          amountKrw: invCurrency === 'KRW' ? Number(invAmountKrw) : 0,
+          amountUsd: Number(invAmountUsd) || 0,
+          paymentMethod: invMethod,
+          periodDays: Number(invPeriodDays) || 30,
+          note: invNote.trim(),
+        }),
+      });
+      const data = (await res.json()) as {
+        error?: string;
+        invoice?: InvoiceRecord;
+      };
+      if (!res.ok || !data.invoice) {
+        throw new Error(data.error || '인보이스를 발행하지 못했습니다.');
+      }
+      await Promise.all([loadAdminInvoices(), loadAdminMemberships()]);
+      setActiveInvoice(data.invoice);
+      setInvNote('');
+      setInvBizNo('');
+      setInvUid('');
+    } catch (err) {
+      setActionError(
+        err instanceof Error
+          ? err.message
+          : '인보이스 발행 중 오류가 발생했습니다.'
+      );
+    } finally {
+      setIsIssuingInvoice(false);
+    }
+  };
+
+  const handleToggleInvoiceStatus = async (inv: InvoiceRecord) => {
+    if (!user) return;
+    setBusyUid(inv.id);
+    setActionError(null);
+    try {
+      const idToken = await user.getIdToken();
+      const nextStatus = inv.status === 'paid' ? 'void' : 'paid';
+      const res = await fetch(`/api/admin/invoices/${encodeURIComponent(inv.id)}`, {
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bearer ${idToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ status: nextStatus }),
+      });
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(data.error || '인보이스 상태를 변경하지 못했습니다.');
+      }
+      await loadAdminInvoices();
+    } catch (err) {
+      setActionError(
+        err instanceof Error
+          ? err.message
+          : '인보이스 상태 변경 중 오류가 발생했습니다.'
+      );
+    } finally {
+      setBusyUid(null);
+    }
+  };
+
+  const handleExportCsv = async () => {
+    setIsExportingCsv(true);
+    setActionError(null);
+    try {
+      const allMatching = await fetchAllSubscriptionsForExport({
+        categoryFilter,
+        activeFilter,
+      });
+      const q = search.trim().toLowerCase();
+      const exportRows = q
+        ? allMatching.filter(
+            (item) =>
+              item.email.toLowerCase().includes(q) ||
+              item.displayName.toLowerCase().includes(q) ||
+              item.category.toLowerCase().includes(q)
+          )
+        : allMatching;
+
+      const headers = [
+        'UID',
+        'Email',
+        'Name',
+        'Category',
+        'NewsletterActive',
+        'MembershipPlan',
+        'UpdatedAt',
+      ];
+      const rows = exportRows.map((item) => {
+        const mem = membershipByUid.get(item.uid);
+        const isPro = mem?.plan === 'pro' && mem.status === 'active';
+        return [
+          escapeCsvCell(item.uid),
+          escapeCsvCell(item.email),
+          escapeCsvCell(item.displayName),
+          escapeCsvCell(item.category),
+          escapeCsvCell(item.active ? 'ACTIVE' : 'INACTIVE'),
+          escapeCsvCell(isPro ? 'PRO' : 'BASIC'),
+          escapeCsvCell(formatTimestamp(item.updatedAt)),
+        ];
+      });
+
+      const csvContent =
+        '\uFEFF' + [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
+      const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `hnewschart-subscribers-${new Date()
+        .toISOString()
+        .slice(0, 10)}.csv`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+    } catch {
+      setActionError('CSV 내보내기용 구독자 데이터를 불러오지 못했습니다.');
+    } finally {
+      setIsExportingCsv(false);
+    }
   };
 
   const selfIsPro = membership.plan === 'pro' && membership.status === 'active';
@@ -419,7 +752,7 @@ export function AdminSubscribersModal({
 
         {/* Navigation Tabs */}
         <div className="flex items-center justify-between gap-4 border-b border-neutral-200 px-5 sm:px-7">
-          <div className="flex items-center gap-6">
+          <div className="flex items-center gap-5 overflow-x-auto no-scrollbar">
             <button
               type="button"
               onClick={() => setActiveTab('subscribers')}
@@ -441,6 +774,18 @@ export function AdminSubscribersModal({
               }`}
             >
               유료 멤버십 관리 ({stats.pro})
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('invoices')}
+              className={`inline-flex items-center gap-1.5 whitespace-nowrap border-b-2 py-3 text-sm font-semibold transition-colors ${
+                activeTab === 'invoices'
+                  ? 'border-[#1A73E8] text-[#1A73E8]'
+                  : 'border-transparent text-neutral-500 hover:text-neutral-900'
+              }`}
+            >
+              <FileText className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>인보이스 발행 ({invoices.length})</span>
             </button>
             <button
               type="button"
@@ -524,30 +869,140 @@ export function AdminSubscribersModal({
               </div>
 
               <div className="mt-4 flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
-                <div className="relative flex-1 sm:max-w-xs">
-                  <Search
-                    className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-400"
-                    aria-hidden="true"
-                  />
-                  <input
-                    type="search"
-                    value={search}
-                    onChange={(e) => setSearch(e.target.value)}
-                    placeholder="이메일, 이름, 분야 검색"
-                    className="min-h-[38px] w-full rounded-lg border border-neutral-200 bg-white pl-9 pr-3 text-sm text-neutral-900 placeholder:text-neutral-400 focus:border-[#4285F4] focus:outline-none"
-                  />
+                <div className="flex flex-1 flex-wrap items-center gap-2">
+                  <div className="relative min-w-[200px] flex-1 sm:max-w-xs">
+                    <Search
+                      className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-400"
+                      aria-hidden="true"
+                    />
+                    <input
+                      type="search"
+                      value={search}
+                      onChange={(e) => setSearch(e.target.value)}
+                      placeholder="현재 페이지 내 이메일·이름 검색"
+                      className="min-h-[38px] w-full rounded-lg border border-neutral-200 bg-white pl-9 pr-3 text-sm text-neutral-900 placeholder:text-neutral-400 focus:border-[#4285F4] focus:outline-none"
+                    />
+                  </div>
+
+                  <select
+                    aria-label="분야 필터"
+                    value={categoryFilter}
+                    onChange={(e) =>
+                      setCategoryFilter(
+                        e.target.value as NewsCategory | 'ALL'
+                      )
+                    }
+                    className="min-h-[38px] rounded-lg border border-neutral-200 bg-white px-2.5 text-xs font-medium text-neutral-700 focus:border-[#4285F4] focus:outline-none"
+                  >
+                    <option value="ALL">전체 분야</option>
+                    {NEWS_CATEGORIES.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
+                  </select>
+
+                  <select
+                    aria-label="구독 상태 필터"
+                    value={activeFilter}
+                    onChange={(e) =>
+                      setActiveFilter(
+                        e.target.value as 'all' | 'active' | 'inactive'
+                      )
+                    }
+                    className="min-h-[38px] rounded-lg border border-neutral-200 bg-white px-2.5 text-xs font-medium text-neutral-700 focus:border-[#4285F4] focus:outline-none"
+                  >
+                    <option value="all">전체 상태</option>
+                    <option value="active">구독중</option>
+                    <option value="inactive">수신거부</option>
+                  </select>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={handleExportCsv}
-                  disabled={filteredSubscribers.length === 0}
-                  className="inline-flex min-h-[38px] shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-neutral-200 bg-white px-3.5 py-1.5 text-xs font-semibold text-neutral-700 transition-colors hover:border-[#4285F4] hover:text-[#1A73E8] disabled:opacity-50"
-                >
-                  <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>CSV 내보내기</span>
-                </button>
+                <div className="flex shrink-0 items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={isLoading}
+                    onClick={() => {
+                      void refreshSubscriptionStats();
+                      void loadFirstSubscribersPage();
+                    }}
+                    className="inline-flex min-h-[38px] shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-neutral-200 bg-white px-3 py-1.5 text-xs font-semibold text-neutral-700 transition-colors hover:border-[#4285F4] hover:text-[#1A73E8] disabled:opacity-50"
+                  >
+                    <RefreshCw
+                      className={`h-3.5 w-3.5 ${isLoading ? 'animate-spin' : ''}`}
+                      aria-hidden="true"
+                    />
+                    <span>새로고침</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => void handleExportCsv()}
+                    disabled={isExportingCsv || stats.total === 0}
+                    className="inline-flex min-h-[38px] shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-neutral-200 bg-white px-3.5 py-1.5 text-xs font-semibold text-neutral-700 transition-colors hover:border-[#4285F4] hover:text-[#1A73E8] disabled:opacity-50"
+                  >
+                    <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>
+                      {isExportingCsv ? '내보내는 중...' : 'CSV 내보내기'}
+                    </span>
+                  </button>
+                </div>
               </div>
+
+              {selectedUids.size > 0 && (
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#4285F4]/40 bg-[#E8F0FE]/60 px-4 py-2.5 text-xs">
+                  <span className="font-semibold text-[#1A73E8] tabular-nums">
+                    {selectedUids.size}명 선택됨
+                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={isBatchBusy}
+                      onClick={() => void handleBatchActive(true)}
+                      className="rounded-md border border-[#137333]/30 bg-white px-2.5 py-1 font-semibold text-[#137333] hover:bg-[#E6F4EA] disabled:opacity-50"
+                    >
+                      선택 일괄 재개
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isBatchBusy}
+                      onClick={() => void handleBatchActive(false)}
+                      className="rounded-md border border-neutral-300 bg-white px-2.5 py-1 font-semibold text-neutral-700 hover:bg-neutral-100 disabled:opacity-50"
+                    >
+                      선택 일괄 중지
+                    </button>
+                    {confirmBatchDelete ? (
+                      <>
+                        <button
+                          type="button"
+                          disabled={isBatchBusy}
+                          onClick={() => void handleBatchDelete()}
+                          className="rounded-md bg-[#C5221F] px-2.5 py-1 font-semibold text-white hover:bg-[#A51D1A] disabled:opacity-50"
+                        >
+                          일괄 삭제 확인
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBatchBusy}
+                          onClick={() => setConfirmBatchDelete(false)}
+                          className="rounded-md border border-neutral-300 bg-white px-2.5 py-1 text-neutral-600 hover:bg-neutral-100"
+                        >
+                          취소
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={isBatchBusy}
+                        onClick={() => setConfirmBatchDelete(true)}
+                        className="rounded-md border border-red-200 bg-white px-2.5 py-1 font-semibold text-[#C5221F] hover:bg-red-50 disabled:opacity-50"
+                      >
+                        선택 삭제
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
 
               <div className="mt-4 overflow-x-auto rounded-xl border border-neutral-200">
                 {isLoading ? (
@@ -562,6 +1017,15 @@ export function AdminSubscribersModal({
                   <table className="w-full border-collapse text-left text-xs sm:text-sm">
                     <thead className="border-b border-neutral-200 bg-neutral-50 text-neutral-600">
                       <tr>
+                        <th className="w-10 px-3 py-2.5">
+                          <input
+                            type="checkbox"
+                            aria-label="현재 목록 전체 선택"
+                            checked={allVisibleSelected}
+                            onChange={toggleSelectAllVisible}
+                            className="h-4 w-4 rounded border-neutral-300 text-[#1A73E8] focus:ring-[#1A73E8]"
+                          />
+                        </th>
                         <th className="px-4 py-2.5 font-semibold">이메일</th>
                         <th className="px-4 py-2.5 font-semibold">이름</th>
                         <th className="px-4 py-2.5 font-semibold">분야</th>
@@ -573,13 +1037,22 @@ export function AdminSubscribersModal({
                     </thead>
                     <tbody className="divide-y divide-neutral-100">
                       {filteredSubscribers.map((item) => {
-                        const isBusy = busyUid === item.uid;
+                        const isBusy = busyUid === item.uid || isBatchBusy;
                         const isConfirming = confirmDeleteUid === item.uid;
                         const mem = membershipByUid.get(item.uid);
                         const isPro =
                           mem?.plan === 'pro' && mem.status === 'active';
                         return (
                           <tr key={item.uid} className="hover:bg-neutral-50/70">
+                            <td className="px-3 py-3">
+                              <input
+                                type="checkbox"
+                                aria-label={`${item.email} 선택`}
+                                checked={selectedUids.has(item.uid)}
+                                onChange={() => toggleSelectOne(item.uid)}
+                                className="h-4 w-4 rounded border-neutral-300 text-[#1A73E8] focus:ring-[#1A73E8]"
+                              />
+                            </td>
                             <td className="px-4 py-3 font-medium text-neutral-900">
                               {item.email}
                             </td>
@@ -674,6 +1147,25 @@ export function AdminSubscribersModal({
                   </table>
                 )}
               </div>
+
+              {hasMoreSubs && (
+                <div className="mt-3 flex justify-center">
+                  <button
+                    type="button"
+                    disabled={isLoadingMoreSubs}
+                    onClick={() => void loadMoreSubscribers()}
+                    className="inline-flex min-h-[38px] items-center gap-2 rounded-lg border border-neutral-200 bg-white px-4 py-1.5 text-xs font-semibold text-neutral-700 transition-colors hover:border-[#4285F4] hover:text-[#1A73E8] disabled:opacity-50"
+                  >
+                    {isLoadingMoreSubs && (
+                      <RefreshCw
+                        className="h-3.5 w-3.5 animate-spin"
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span>다음 {SUBSCRIPTIONS_PAGE_SIZE}명 더 보기</span>
+                  </button>
+                </div>
+              )}
             </>
           )}
 
@@ -794,24 +1286,328 @@ export function AdminSubscribersModal({
                               {formatIsoTime(m.updatedAt)}
                             </td>
                             <td className="px-4 py-3 text-right">
-                              <button
-                                type="button"
-                                disabled={isBusy}
-                                onClick={() =>
-                                  void handleSetMembershipPlan(
-                                    m.uid,
-                                    m.email,
-                                    isPro ? 'free' : 'pro'
-                                  )
-                                }
-                                className="whitespace-nowrap rounded border border-neutral-200 px-2.5 py-1 text-xs font-medium text-neutral-700 hover:bg-neutral-100 disabled:opacity-50"
-                              >
-                                {isPro ? '해제' : 'Pro 활성화'}
-                              </button>
+                              <div className="inline-flex items-center gap-1.5">
+                                {m.latestReceiptUrl && (
+                                  <a
+                                    href={m.latestReceiptUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-1 whitespace-nowrap rounded border border-emerald-200 bg-emerald-50 px-2 py-1 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
+                                  >
+                                    <span>전표</span>
+                                    <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                                  </a>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleOpenIssueFormForMember(
+                                      m.email,
+                                      m.uid,
+                                      m.latestInvoiceId
+                                    )
+                                  }
+                                  className="whitespace-nowrap rounded border border-[#4285F4]/40 bg-[#E8F0FE]/60 px-2.5 py-1 text-xs font-semibold text-[#1A73E8] hover:bg-[#E8F0FE]"
+                                >
+                                  {m.latestInvoiceId ? '인보이스 보기' : '인보이스 발행'}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() =>
+                                    void handleSetMembershipPlan(
+                                      m.uid,
+                                      m.email,
+                                      isPro ? 'free' : 'pro'
+                                    )
+                                  }
+                                  className="whitespace-nowrap rounded border border-neutral-200 px-2.5 py-1 text-xs font-medium text-neutral-700 hover:bg-neutral-100 disabled:opacity-50"
+                                >
+                                  {isPro ? '해제' : 'Pro 활성화'}
+                                </button>
+                              </div>
                             </td>
                           </tr>
                         );
                       })}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+            </div>
+          )}
+
+          {activeTab === 'invoices' && (
+            <div className="mt-4 space-y-5">
+              {/* Manual Invoice Creation Form */}
+              <form
+                onSubmit={(e) => void handleCreateInvoice(e)}
+                className="rounded-xl border border-neutral-200 bg-[#F8F9FA] p-4"
+              >
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-bold text-neutral-900">
+                      새 인보이스 · 거래명세서 직접 발행
+                    </h3>
+                    <p className="text-xs text-neutral-500">
+                      계좌이체·법인·해외 요청 건을 직접 발행하고, 토스/Stripe 결제 건은 승인 시 자동 기록됩니다.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-neutral-700">
+                      수신자 이메일 *
+                    </label>
+                    <input
+                      type="email"
+                      required
+                      value={invEmail}
+                      onChange={(e) => setInvEmail(e.target.value)}
+                      placeholder="customer@company.com"
+                      className="min-h-[36px] w-full rounded-lg border border-neutral-200 bg-white px-3 text-xs text-neutral-900 focus:border-[#4285F4] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-neutral-700">
+                      수신자 성명 · 상호
+                    </label>
+                    <input
+                      type="text"
+                      value={invName}
+                      onChange={(e) => setInvName(e.target.value)}
+                      placeholder="홍길동 또는 (주)○○○"
+                      className="min-h-[36px] w-full rounded-lg border border-neutral-200 bg-white px-3 text-xs text-neutral-900 focus:border-[#4285F4] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-neutral-700">
+                      수신자 사업자번호 (선택)
+                    </label>
+                    <input
+                      type="text"
+                      value={invBizNo}
+                      onChange={(e) => setInvBizNo(e.target.value)}
+                      placeholder="000-00-00000"
+                      className="min-h-[36px] w-full rounded-lg border border-neutral-200 bg-white px-3 text-xs text-neutral-900 focus:border-[#4285F4] focus:outline-none"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <label className="mb-1 block text-xs font-semibold text-neutral-700">
+                      품목명 *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={invItem}
+                      onChange={(e) => setInvItem(e.target.value)}
+                      className="min-h-[36px] w-full rounded-lg border border-neutral-200 bg-white px-3 text-xs text-neutral-900 focus:border-[#4285F4] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-neutral-700">
+                      결제 수단
+                    </label>
+                    <select
+                      value={invMethod}
+                      onChange={(e) => setInvMethod(e.target.value)}
+                      className="min-h-[36px] w-full rounded-lg border border-neutral-200 bg-white px-2.5 text-xs text-neutral-900 focus:border-[#4285F4] focus:outline-none"
+                    >
+                      <option value="계좌이체">계좌이체</option>
+                      <option value="무통장입금">무통장입금</option>
+                      <option value="토스페이먼츠 (카드/간편결제)">
+                        토스페이먼츠 (카드/간편결제)
+                      </option>
+                      <option value="Stripe (해외 카드)">
+                        Stripe (해외 카드)
+                      </option>
+                      <option value="관리자 승인">관리자 승인</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-neutral-700">
+                      결제 통화 · 금액 (USD 참고)
+                    </label>
+                    <div className="flex gap-2">
+                      <select
+                        value={invCurrency}
+                        onChange={(e) =>
+                          setInvCurrency(e.target.value as 'KRW' | 'USD')
+                        }
+                        className="min-h-[36px] rounded-lg border border-neutral-200 bg-white px-2 text-xs font-semibold text-neutral-800 focus:border-[#4285F4] focus:outline-none"
+                      >
+                        <option value="KRW">KRW (원)</option>
+                        <option value="USD">USD ($)</option>
+                      </select>
+                      {invCurrency === 'KRW' ? (
+                        <input
+                          type="number"
+                          min={100}
+                          step={100}
+                          required
+                          value={invAmountKrw}
+                          onChange={(e) => setInvAmountKrw(e.target.value)}
+                          placeholder="14500"
+                          className="min-h-[36px] w-full rounded-lg border border-neutral-200 bg-white px-3 text-xs tabular-nums text-neutral-900 focus:border-[#4285F4] focus:outline-none"
+                        />
+                      ) : (
+                        <input
+                          type="number"
+                          min={1}
+                          step="0.01"
+                          required
+                          value={invAmountUsd}
+                          onChange={(e) => setInvAmountUsd(e.target.value)}
+                          placeholder="10"
+                          className="min-h-[36px] w-full rounded-lg border border-neutral-200 bg-white px-3 text-xs tabular-nums text-neutral-900 focus:border-[#4285F4] focus:outline-none"
+                        />
+                      )}
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-neutral-700">
+                      이용 기간 (일)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={3650}
+                      value={invPeriodDays}
+                      onChange={(e) => setInvPeriodDays(e.target.value)}
+                      className="min-h-[36px] w-full rounded-lg border border-neutral-200 bg-white px-3 text-xs tabular-nums text-neutral-900 focus:border-[#4285F4] focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-neutral-700">
+                      비고 (선택)
+                    </label>
+                    <input
+                      type="text"
+                      value={invNote}
+                      onChange={(e) => setInvNote(e.target.value)}
+                      placeholder="예: 기업은행 계좌 입금 확인"
+                      className="min-h-[36px] w-full rounded-lg border border-neutral-200 bg-white px-3 text-xs text-neutral-900 focus:border-[#4285F4] focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div className="mt-3.5 flex justify-end">
+                  <button
+                    type="submit"
+                    disabled={isIssuingInvoice}
+                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-[#1A73E8] px-4 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#1557B0] disabled:opacity-50"
+                  >
+                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>
+                      {isIssuingInvoice ? '발행 중...' : '인보이스 발행하기'}
+                    </span>
+                  </button>
+                </div>
+              </form>
+
+              {/* Issued Invoices History */}
+              <div className="overflow-x-auto rounded-xl border border-neutral-200">
+                {isLoadingInvoices ? (
+                  <div className="p-8 text-center text-sm text-neutral-500">
+                    인보이스 목록을 불러오는 중입니다...
+                  </div>
+                ) : invoices.length === 0 ? (
+                  <div className="p-8 text-center text-sm text-neutral-500">
+                    아직 발행된 인보이스가 없습니다. 위 양식으로 직접 발행하거나, 결제가 승인되면 자동 생성됩니다.
+                  </div>
+                ) : (
+                  <table className="w-full border-collapse text-left text-xs">
+                    <thead className="border-b border-neutral-200 bg-neutral-50 text-neutral-600">
+                      <tr>
+                        <th className="px-3.5 py-2.5 font-semibold">문서번호</th>
+                        <th className="px-3.5 py-2.5 font-semibold">수신자</th>
+                        <th className="px-3.5 py-2.5 font-semibold">품목 · 수단</th>
+                        <th className="px-3.5 py-2.5 font-semibold">금액</th>
+                        <th className="px-3.5 py-2.5 font-semibold">발행일시</th>
+                        <th className="px-3.5 py-2.5 font-semibold">상태</th>
+                        <th className="px-3.5 py-2.5 text-right font-semibold">
+                          관리
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-neutral-100">
+                      {invoices.map((inv) => (
+                        <tr key={inv.id} className="hover:bg-neutral-50/70">
+                          <td className="whitespace-nowrap px-3.5 py-3 font-mono font-semibold text-neutral-900">
+                            {inv.invoiceNumber}
+                          </td>
+                          <td className="px-3.5 py-3">
+                            <div className="font-medium text-neutral-900">
+                              {inv.customerName}
+                            </div>
+                            <div className="text-[11px] text-neutral-500">
+                              {inv.email}
+                            </div>
+                          </td>
+                          <td className="px-3.5 py-3">
+                            <div className="font-medium text-neutral-800">
+                              {inv.itemName}
+                            </div>
+                            <div className="text-[11px] text-neutral-500">
+                              {inv.paymentMethod}
+                            </div>
+                          </td>
+                          <td className="whitespace-nowrap px-3.5 py-3 font-semibold tabular-nums text-neutral-900">
+                            {inv.currency === 'KRW' && inv.amountKrw > 0
+                              ? `${inv.amountKrw.toLocaleString()}원`
+                              : `$${inv.amountUsd}`}
+                          </td>
+                          <td className="whitespace-nowrap px-3.5 py-3 text-neutral-500 tabular-nums">
+                            {formatIsoTime(inv.issuedAt)}
+                          </td>
+                          <td className="whitespace-nowrap px-3.5 py-3">
+                            <span
+                              className={`rounded px-2 py-0.5 text-[11px] font-bold ${
+                                inv.status === 'paid'
+                                  ? 'bg-[#E6F4EA] text-[#137333]'
+                                  : 'bg-red-50 text-[#C5221F]'
+                              }`}
+                            >
+                              {inv.status === 'paid' ? '발행완료' : '취소됨'}
+                            </span>
+                          </td>
+                          <td className="whitespace-nowrap px-3.5 py-3 text-right">
+                            <div className="inline-flex items-center gap-1.5">
+                              {inv.receiptUrl && (
+                                <a
+                                  href={inv.receiptUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50 px-2 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100"
+                                >
+                                  <span>전표</span>
+                                  <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                                </a>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => setActiveInvoice(inv)}
+                                className="rounded border border-[#4285F4]/40 bg-[#E8F0FE]/60 px-2.5 py-1 text-[11px] font-semibold text-[#1A73E8] hover:bg-[#E8F0FE]"
+                              >
+                                보기 · 인쇄
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busyUid === inv.id}
+                                onClick={() => void handleToggleInvoiceStatus(inv)}
+                                className="rounded border border-neutral-200 px-2 py-1 text-[11px] font-medium text-neutral-600 hover:bg-neutral-100 disabled:opacity-50"
+                              >
+                                {inv.status === 'paid' ? '취소' : '복구'}
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
                     </tbody>
                   </table>
                 )}
@@ -924,6 +1720,12 @@ export function AdminSubscribersModal({
           )}
         </div>
       </div>
+
+      <InvoiceModal
+        invoice={activeInvoice}
+        defaultLang="ko"
+        onClose={() => setActiveInvoice(null)}
+      />
     </div>
   );
 }

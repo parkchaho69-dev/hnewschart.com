@@ -46,9 +46,15 @@ service cloud.firestore {
           && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
     }
 
-    function hasParentUser(userId) {
-      return exists(/databases/$(database)/documents/users/$(userId))
-        && get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
+    // Supports both pre-existing parent /users/{userId} and atomic writeBatch creation
+    function hasParentUserOrBatchParent(userId) {
+      return (
+        exists(/databases/$(database)/documents/users/$(userId))
+        && get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid
+      ) || (
+        existsAfter(/databases/$(database)/documents/users/$(userId))
+        && getAfter(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid
+      );
     }
 
     // Entity Validators (Pillar 2: Anti-Update-Gap)
@@ -314,7 +320,7 @@ service cloud.firestore {
         && data.author is string
         && data.author.size() <= 60
         && data.mediaType is string
-        && data.mediaType in ['none', 'image', 'youtube']
+        && data.mediaType in ['none', 'image', 'youtube', 'embed']
         && data.imageUrl is string
         && data.imageUrl.size() <= 1024
         && (data.imageUrl == '' || data.imageUrl.matches('^https?://.*'))
@@ -336,10 +342,14 @@ service cloud.firestore {
       allow list, create, update, delete: if false;
     }
 
-    // Public non-PII sponsored ad slot (active ads public get-only; inactive drafts & all writes verified admin-only)
+    // Public non-PII sponsored ad slot (active 'main' ad public get-only; inactive drafts & all writes verified admin-only)
     match /site_ads/{adId} {
       allow get: if isValidId(adId)
-        && (resource == null || resource.data.active == true || isAdmin());
+        && (
+          (resource != null && existing().active == true)
+          || (adId == 'main' && resource == null)
+          || isAdmin()
+        );
       allow list: if false;
       allow create: if isVerifiedUser()
         && isValidId(adId)
@@ -374,8 +384,8 @@ service cloud.firestore {
     // Admin-managed 1-20 original content Upload Space (published items public; drafts & writes verified admin-only)
     match /upload_slots/{slotId} {
       allow get: if isValidSlotId(slotId)
-        && (resource == null || resource.data.published == true || isAdmin());
-      allow list: if resource.data.published == true || isAdmin();
+        && ((resource != null && existing().published == true) || isAdmin());
+      allow list: if existing().published == true || isAdmin();
       allow create: if isVerifiedUser()
         && isValidSlotId(slotId)
         && isValidUploadSlot(incoming(), slotId)
@@ -406,7 +416,7 @@ service cloud.firestore {
         && isAdmin();
     }
 
-    // Non-PII user anchor document + owned subcollections (no list on /users)
+    // Strictly owner-only user anchor document + owned subcollections (no list on /users)
     match /users/{userId} {
       allow get: if isOwner(userId) && isValidId(userId);
       allow list: if false;
@@ -428,50 +438,50 @@ service cloud.firestore {
         allow get: if isOwner(userId)
           && isValidId(userId)
           && isValidId(articleId)
-          && hasParentUser(userId);
+          && (resource == null || existing().uid == request.auth.uid);
         allow list: if isOwner(userId)
-          && resource.data.uid == request.auth.uid;
+          && existing().uid == request.auth.uid;
         allow create: if isOwner(userId)
           && isValidId(userId)
           && isValidId(articleId)
           && isValidBookmark(incoming(), userId, articleId)
           && incoming().savedAt == request.time
-          && hasParentUser(userId);
+          && hasParentUserOrBatchParent(userId);
         allow update: if false;
         allow delete: if isOwner(userId)
           && isValidId(userId)
           && isValidId(articleId)
-          && hasParentUser(userId);
+          && existing().uid == request.auth.uid;
       }
 
       match /watchlist/{keywordId} {
         allow get: if isOwner(userId)
           && isValidId(userId)
           && isValidId(keywordId)
-          && hasParentUser(userId);
+          && (resource == null || existing().uid == request.auth.uid);
         allow list: if isOwner(userId)
-          && resource.data.uid == request.auth.uid;
+          && existing().uid == request.auth.uid;
         allow create: if isOwner(userId)
           && isValidId(userId)
           && isValidId(keywordId)
           && isValidWatchlistKeyword(incoming(), userId, keywordId)
           && incoming().createdAt == request.time
-          && hasParentUser(userId);
+          && hasParentUserOrBatchParent(userId);
         allow update: if false;
         allow delete: if isOwner(userId)
           && isValidId(userId)
           && isValidId(keywordId)
-          && hasParentUser(userId);
+          && existing().uid == request.auth.uid;
       }
     }
 
-    // PII-isolated newsletter subscriptions (owner or verified admin only)
+    // PII-isolated newsletter subscriptions (owner reads/writes own doc only; verified admin retains management)
     match /subscriptions/{userId} {
       allow get: if isVerifiedUser()
         && isValidId(userId)
-        && (isOwner(userId) || isAdmin());
+        && ((isOwner(userId) && (resource == null || existing().uid == request.auth.uid)) || isAdmin());
       allow list: if isVerifiedUser()
-        && (resource.data.uid == request.auth.uid || isAdmin());
+        && (existing().uid == request.auth.uid || isAdmin());
       allow create: if isOwner(userId)
         && isValidId(userId)
         && isValidSubscription(incoming(), userId)
@@ -492,10 +502,10 @@ service cloud.firestore {
           'displayName',
           'updatedAt'
         ])
-        && (isOwner(userId) || isAdmin());
+        && ((isOwner(userId) && existing().uid == request.auth.uid) || isAdmin());
       allow delete: if isVerifiedUser()
         && isValidId(userId)
-        && (isOwner(userId) || isAdmin());
+        && ((isOwner(userId) && existing().uid == request.auth.uid) || isAdmin());
     }
   }
 }

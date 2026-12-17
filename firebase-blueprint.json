@@ -339,7 +339,7 @@
         },
         "mediaType": {
           "type": "string",
-          "enum": ["none", "image", "youtube"]
+          "enum": ["none", "image", "youtube", "embed"]
         },
         "imageUrl": {
           "type": "string",

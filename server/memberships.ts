@@ -13,6 +13,8 @@ export interface MembershipRecord {
   source: MembershipSource;
   tossOrderId?: string;
   tossPaymentKey?: string;
+  latestReceiptUrl?: string;
+  latestInvoiceId?: string;
   stripeCustomerId?: string;
   stripeSubscriptionId?: string;
   currentPeriodEnd?: string;

@@ -352,3 +352,32 @@ export async function loadLiveMarkets(
 
   throw new Error('실시간 증시 지수 데이터를 불러오지 못했습니다.');
 }
+
+let cachedUsdKrwQuote: { rate: number; fetchedAt: number } | null = null;
+const USD_KRW_TTL_MS = 5 * 60_000;
+
+export async function getLatestUsdKrwRate(): Promise<number | null> {
+  const fromMarkets = cachedMarkets?.payload.indices.find(
+    (item) => item.id === 'usdkrw'
+  )?.price;
+  if (typeof fromMarkets === 'number' && Number.isFinite(fromMarkets) && fromMarkets > 0) {
+    cachedUsdKrwQuote = { rate: fromMarkets, fetchedAt: Date.now() };
+    return fromMarkets;
+  }
+
+  if (
+    cachedUsdKrwQuote &&
+    Date.now() - cachedUsdKrwQuote.fetchedAt < USD_KRW_TTL_MS
+  ) {
+    return cachedUsdKrwQuote.rate;
+  }
+
+  const yahoo = await fetchYahooIndex('KRW=X');
+  if (yahoo && Number.isFinite(yahoo.price) && yahoo.price > 0) {
+    cachedUsdKrwQuote = { rate: yahoo.price, fetchedAt: Date.now() };
+    return yahoo.price;
+  }
+
+  return cachedUsdKrwQuote?.rate ?? null;
+}
+

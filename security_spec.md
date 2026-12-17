@@ -3,11 +3,11 @@
 ## 1. Data Invariants
 1. **Default-Deny Global Safety Net**: All unmatched document paths deny `read` and `write`.
 2. **Verified Email Identity**: All user reads/writes require `request.auth != null && request.auth.token.email_verified == true`.
-3. **PII Isolation (`/subscriptions/{userId}`)**: Subscription records contain user email addresses (PII) and may only be read (`get`/`list`), updated, or deleted by the owning user (`uid == request.auth.uid`) or a verified admin (`a01063521475@gmail.com` with `email_verified == true` or `/admins/{uid}`).
-4. **Master Gate Parent Integrity (`/users/{userId}/bookmarks/{articleId}`)**: Bookmark `get`, `create`, and `delete` verify that parent `/users/{userId}` exists and belongs to `request.auth.uid`.
+3. **PII Isolation (`/subscriptions/{userId}`)**: Subscription records contain user email addresses (PII) and may only be read (`get`/`list`), updated, or deleted by the owning user (`request.auth.uid == userId && resource.data.uid == request.auth.uid`) or a verified admin (`a01063521475@gmail.com` with `email_verified == true` or `/admins/{uid}`).
+4. **Master Gate Parent Integrity (`/users/{userId}/bookmarks/{articleId}`, `/users/{userId}/watchlist/{keywordId}`)**: Child `create` verifies via `exists`/`get` or `existsAfter`/`getAfter` that parent `/users/{userId}` exists (or is created in the same atomic `writeBatch`) and belongs to `request.auth.uid`, while `get`/`list`/`delete` enforce `isOwner(userId)` and `resource.data.uid == request.auth.uid` directly without redundant parent rule reads.
 5. **Strict Key & Size Enforcement**: Every entity checks exact allowed/required keys (`hasAll` + `hasOnly`), string length bounds, ID regex (`^[a-zA-Z0-9_\-]+$`, max 128 chars), bounded arrays (`content.size() <= 10`), and `request.time` server timestamps.
 6. **Immutable Fields**: `uid`, `email`, and `createdAt` cannot be modified after creation.
-7. **Admin Privilege Protection**: Client writes to `/admins/{adminId}` are unconditionally denied (`allow create, update, delete: if false`).
+7. **Admin Privilege Protection**: Client writes to `/admins/{adminId}` are unconditionally denied (`allow create, update, delete: if false`), and unpublished `site_ads`/`upload_slots` drafts remain hidden from non-admins.
 
 ## 2. The "Dirty Dozen" Adversarial Payloads
 1. **Identity Spoofing (`/subscriptions/{victimUid}`)**: Authenticated attacker sets `uid` to victim UID or writes to another user's `{userId}` path -> `PERMISSION_DENIED`.

@@ -2,11 +2,7 @@ import { FormEvent, useMemo, useState } from 'react';
 import { Bell, Lock, Plus, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
-import {
-  addWatchlistKeywordToFirestore,
-  isQuotaExceededMessage,
-  removeWatchlistKeywordFromFirestore,
-} from '../lib/firebase';
+import { isQuotaExceededMessage } from '../lib/firebase';
 import { NewsArticle } from '../types/news';
 
 interface ProWatchlistBarProps {
@@ -22,7 +18,13 @@ export function ProWatchlistBar({
   onSelectKeyword,
   onOpenMembership,
 }: ProWatchlistBarProps) {
-  const { user, membership, watchlistKeywords } = useAuth();
+  const {
+    user,
+    membership,
+    watchlistKeywords,
+    addWatchlistKeyword,
+    removeWatchlistKeyword,
+  } = useAuth();
   const { t, getTranslatedArticle } = useLanguage();
   const [newKeyword, setNewKeyword] = useState('');
   const [isSaving, setIsSaving] = useState(false);
@@ -93,7 +95,7 @@ export function ProWatchlistBar({
     setIsSaving(true);
     setErrorMsg(null);
     try {
-      await addWatchlistKeywordToFirestore(user, trimmed);
+      await addWatchlistKeyword(trimmed);
       setNewKeyword('');
     } catch (err) {
       const msg = err instanceof Error ? err.message : '';
@@ -108,7 +110,7 @@ export function ProWatchlistBar({
   const handleRemoveKeyword = async (keywordId: string) => {
     setErrorMsg(null);
     try {
-      await removeWatchlistKeywordFromFirestore(user, keywordId);
+      await removeWatchlistKeyword(keywordId);
     } catch {
       setErrorMsg(t.watchlistDeleteError);
     }

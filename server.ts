@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ADMIN_EMAIL, requireFirebaseUser } from './server/firebaseAuth.ts';
+import { InvoiceStore } from './server/invoices.ts';
 import { MembershipStore } from './server/memberships.ts';
 import {
   createStripeCheckoutSession,
@@ -15,10 +16,12 @@ import {
   verifyStripeWebhookSignature,
 } from './server/stripe.ts';
 import {
+  PRO_MEMBERSHIP_FALLBACK_USD_KRW,
   PRO_MEMBERSHIP_ORDER_NAME,
-  PRO_MEMBERSHIP_PRICE_KRW,
+  PRO_MEMBERSHIP_PRICE_USD,
   TossOrderStore,
   buildTossCustomerKey,
+  computeProMembershipPriceKrw,
   confirmTossPayment,
   generateTossOrderId,
   getTossClientKey,
@@ -30,7 +33,7 @@ import {
   type TranslateArticleInput,
   translateNewsBatch,
 } from './server/translate.ts';
-import { loadLiveMarkets } from './server/markets.ts';
+import { getLatestUsdKrwRate, loadLiveMarkets } from './server/markets.ts';
 import {
   AdStore,
   type AdMediaType,
@@ -521,6 +524,7 @@ async function startServer() {
   });
   const membershipStore = new MembershipStore(__dirname);
   const tossOrderStore = new TossOrderStore(__dirname);
+  const invoiceStore = new InvoiceStore(__dirname);
   const adStore = new AdStore(__dirname);
 
   function resolveSafeBaseUrl(req: express.Request): string {
@@ -594,19 +598,45 @@ async function startServer() {
           const paid = obj.payment_status === 'paid' || obj.status === 'complete';
           if (uid && paid) {
             const existing = membershipStore.get(uid);
+            const nowIso = new Date().toISOString();
+            const sessionOrderId = typeof obj.id === 'string' ? obj.id : '';
+            const email = (obj.customer_email || existing?.email || '').trim().toLowerCase();
+            let invoice = sessionOrderId ? invoiceStore.findByOrderId(sessionOrderId) : undefined;
+            if (!invoice && email) {
+              invoice = invoiceStore.create({
+                uid,
+                email,
+                customerName: email.split('@')[0] || 'H뉴스차트 회원',
+                itemName: PRO_MEMBERSHIP_ORDER_NAME,
+                source: 'stripe',
+                paymentMethod: 'Stripe (International Card)',
+                currency: 'USD',
+                amountUsd: PRO_MEMBERSHIP_PRICE_USD,
+                amountKrw: 0,
+                orderId: sessionOrderId || undefined,
+                periodStart: nowIso,
+                periodEnd: existing?.currentPeriodEnd,
+                issuedAt: nowIso,
+                status: 'paid',
+                note: 'Stripe 구독 결제 영수증',
+                createdBy: 'system',
+              });
+            }
             membershipStore.upsert({
               uid,
-              email: obj.customer_email || existing?.email || '',
+              email,
               plan: 'pro',
               status: 'active',
               source: 'stripe',
+              latestReceiptUrl: existing?.latestReceiptUrl,
+              latestInvoiceId: invoice?.id || existing?.latestInvoiceId,
               stripeCustomerId: typeof obj.customer === 'string' ? obj.customer : existing?.stripeCustomerId,
               stripeSubscriptionId:
                 typeof obj.subscription === 'string'
                   ? obj.subscription
                   : existing?.stripeSubscriptionId,
               currentPeriodEnd: existing?.currentPeriodEnd,
-              updatedAt: new Date().toISOString(),
+              updatedAt: nowIso,
             });
           }
         } else if (
@@ -1856,15 +1886,22 @@ async function startServer() {
     }
 
     const record = membershipStore.get(user.uid);
+    const usdKrwRate = await getLatestUsdKrwRate().catch(() => null);
+    const proPriceKrw = computeProMembershipPriceKrw(usdKrwRate);
     res.json({
       plan: record?.plan ?? 'free',
       status: record?.status ?? 'inactive',
       source: record?.source ?? null,
       currentPeriodEnd: record?.currentPeriodEnd ?? null,
+      latestReceiptUrl: record?.latestReceiptUrl ?? null,
+      latestInvoiceId: record?.latestInvoiceId ?? null,
       hasBillingPortal: Boolean(record?.stripeCustomerId && isStripeConfigured()),
       tossConfigured: isTossConfigured(),
       stripeConfigured: isStripeConfigured(),
       isAdmin: user.email === ADMIN_EMAIL,
+      proPriceUsd: PRO_MEMBERSHIP_PRICE_USD,
+      proPriceKrw,
+      usdKrwRate: usdKrwRate ?? PRO_MEMBERSHIP_FALLBACK_USD_KRW,
     });
   });
 
@@ -1883,13 +1920,15 @@ async function startServer() {
       return;
     }
 
+    const usdKrwRate = await getLatestUsdKrwRate().catch(() => null);
+    const resolvedKrwAmount = computeProMembershipPriceKrw(usdKrwRate);
     const orderId = generateTossOrderId();
     const nowIso = new Date().toISOString();
     tossOrderStore.upsert({
       orderId,
       uid: user.uid,
       email: user.email,
-      amount: PRO_MEMBERSHIP_PRICE_KRW,
+      amount: resolvedKrwAmount,
       orderName: PRO_MEMBERSHIP_ORDER_NAME,
       status: 'pending',
       createdAt: nowIso,
@@ -1901,7 +1940,9 @@ async function startServer() {
       customerKey: buildTossCustomerKey(user.uid),
       orderId,
       orderName: PRO_MEMBERSHIP_ORDER_NAME,
-      amount: PRO_MEMBERSHIP_PRICE_KRW,
+      amount: resolvedKrwAmount,
+      priceUsd: PRO_MEMBERSHIP_PRICE_USD,
+      usdKrwRate: usdKrwRate ?? PRO_MEMBERSHIP_FALLBACK_USD_KRW,
       customerEmail: user.email,
       customerName: user.name || user.email.split('@')[0] || 'H뉴스차트 회원',
     });
@@ -1994,6 +2035,37 @@ async function startServer() {
       });
 
       const existing = membershipStore.get(user.uid);
+      const receiptUrl =
+        typeof confirmed.receipt?.url === 'string' &&
+        /^https:\/\//i.test(confirmed.receipt.url)
+          ? confirmed.receipt.url
+          : undefined;
+      let invoice = invoiceStore.findByOrderId(confirmed.orderId);
+      if (!invoice) {
+        invoice = invoiceStore.create({
+          uid: user.uid,
+          email: user.email,
+          customerName: user.name || user.email.split('@')[0] || 'H뉴스차트 회원',
+          itemName: order.orderName || PRO_MEMBERSHIP_ORDER_NAME,
+          source: 'toss',
+          paymentMethod: confirmed.method
+            ? `토스페이먼츠 (${confirmed.method})`
+            : '토스페이먼츠 (카드 · 간편결제)',
+          currency: 'KRW',
+          amountUsd: PRO_MEMBERSHIP_PRICE_USD,
+          amountKrw: confirmed.totalAmount,
+          orderId: confirmed.orderId,
+          paymentKey: confirmed.paymentKey,
+          receiptUrl,
+          periodStart: nowIso,
+          periodEnd,
+          issuedAt: confirmed.approvedAt || nowIso,
+          status: 'paid',
+          note: '간이과세자 영수증 · 신용카드 매출전표 대체',
+          createdBy: 'system',
+        });
+      }
+
       const updated = {
         uid: user.uid,
         email: user.email,
@@ -2002,13 +2074,15 @@ async function startServer() {
         source: 'toss' as const,
         tossOrderId: confirmed.orderId,
         tossPaymentKey: confirmed.paymentKey,
+        latestReceiptUrl: receiptUrl ?? existing?.latestReceiptUrl,
+        latestInvoiceId: invoice.id,
         stripeCustomerId: existing?.stripeCustomerId,
         stripeSubscriptionId: existing?.stripeSubscriptionId,
         currentPeriodEnd: periodEnd,
         updatedAt: nowIso,
       };
       membershipStore.upsert(updated);
-      res.json({ ok: true, membership: updated });
+      res.json({ ok: true, membership: updated, invoice });
     } catch (err) {
       tossOrderStore.upsert({
         ...order,
@@ -2098,19 +2172,45 @@ async function startServer() {
           ? new Date(subscriptionObj.current_period_end * 1000).toISOString()
           : undefined;
 
+      const nowIso = new Date().toISOString();
+      const existing = membershipStore.get(user.uid);
+      let invoice = invoiceStore.findByOrderId(session.id);
+      if (!invoice) {
+        invoice = invoiceStore.create({
+          uid: user.uid,
+          email: user.email,
+          customerName: user.name || user.email.split('@')[0] || 'H뉴스차트 회원',
+          itemName: PRO_MEMBERSHIP_ORDER_NAME,
+          source: 'stripe',
+          paymentMethod: 'Stripe (International Card)',
+          currency: 'USD',
+          amountUsd: PRO_MEMBERSHIP_PRICE_USD,
+          amountKrw: 0,
+          orderId: session.id,
+          periodStart: nowIso,
+          periodEnd,
+          issuedAt: nowIso,
+          status: 'paid',
+          note: 'Stripe 구독 결제 영수증',
+          createdBy: 'system',
+        });
+      }
+
       const updated = {
         uid: user.uid,
         email: user.email,
         plan: 'pro' as const,
         status: 'active' as const,
         source: 'stripe' as const,
+        latestReceiptUrl: existing?.latestReceiptUrl,
+        latestInvoiceId: invoice.id,
         stripeCustomerId: customerId,
         stripeSubscriptionId: subscriptionId,
         currentPeriodEnd: periodEnd,
-        updatedAt: new Date().toISOString(),
+        updatedAt: nowIso,
       };
       membershipStore.upsert(updated);
-      res.json({ ok: true, membership: updated });
+      res.json({ ok: true, membership: updated, invoice });
     } catch (err) {
       res.status(502).json({
         error: err instanceof Error ? err.message : '결제 확인 중 오류가 발생했습니다.',
@@ -2196,6 +2296,8 @@ async function startServer() {
       plan,
       status: plan === 'pro' ? ('active' as const) : ('inactive' as const),
       source: 'admin' as const,
+      latestReceiptUrl: existing?.latestReceiptUrl,
+      latestInvoiceId: existing?.latestInvoiceId,
       stripeCustomerId: existing?.stripeCustomerId,
       stripeSubscriptionId: existing?.stripeSubscriptionId,
       currentPeriodEnd: existing?.currentPeriodEnd,
@@ -2203,6 +2305,362 @@ async function startServer() {
     };
     membershipStore.upsert(updated);
     res.json({ ok: true, membership: updated });
+  });
+
+  app.get('/api/invoices', async (req, res) => {
+    const user = await requireFirebaseUser(req, __dirname);
+    if (!user) {
+      res.status(401).json({ error: '인보이스 조회를 위해 로그인이 필요합니다.' });
+      return;
+    }
+    res.json({
+      invoices: invoiceStore.listByUser(user.uid, user.email),
+    });
+  });
+
+  app.get('/api/admin/invoices', async (req, res) => {
+    const user = await requireFirebaseUser(req, __dirname);
+    if (!user || user.email !== ADMIN_EMAIL) {
+      res.status(403).json({ error: '관리자 권한이 필요합니다.' });
+      return;
+    }
+    res.json({
+      invoices: invoiceStore.listAll(),
+    });
+  });
+
+  app.post('/api/admin/invoices', async (req, res) => {
+    const user = await requireFirebaseUser(req, __dirname);
+    if (!user || user.email !== ADMIN_EMAIL) {
+      res.status(403).json({ error: '관리자 권한이 필요합니다.' });
+      return;
+    }
+
+    const body = req.body as Record<string, unknown> | undefined;
+    const email =
+      typeof body?.email === 'string' ? body.email.trim().toLowerCase() : '';
+    const customerName =
+      typeof body?.customerName === 'string'
+        ? body.customerName.trim().slice(0, 100)
+        : '';
+    const customerBizNo =
+      typeof body?.customerBizNo === 'string'
+        ? body.customerBizNo.trim().slice(0, 40)
+        : '';
+    const itemName =
+      typeof body?.itemName === 'string'
+        ? body.itemName.trim().slice(0, 140)
+        : '';
+    const paymentMethod =
+      typeof body?.paymentMethod === 'string'
+        ? body.paymentMethod.trim().slice(0, 60)
+        : '계좌이체';
+    const note =
+      typeof body?.note === 'string' ? body.note.trim().slice(0, 300) : '';
+    const currency = body?.currency === 'USD' ? ('USD' as const) : ('KRW' as const);
+    const amountKrwRaw = Number(body?.amountKrw ?? 0);
+    const amountUsdRaw = Number(body?.amountUsd ?? 0);
+    const periodDaysRaw = Number(body?.periodDays ?? 30);
+    const uidRaw = typeof body?.uid === 'string' ? body.uid.trim() : '';
+
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+      res.status(400).json({ error: '유효한 수신자 이메일 주소를 입력해 주세요.' });
+      return;
+    }
+    if (!itemName) {
+      res.status(400).json({ error: '품목명을 입력해 주세요.' });
+      return;
+    }
+    if (
+      !Number.isFinite(amountKrwRaw) ||
+      amountKrwRaw < 0 ||
+      amountKrwRaw > 100_000_000 ||
+      !Number.isFinite(amountUsdRaw) ||
+      amountUsdRaw < 0 ||
+      amountUsdRaw > 100_000
+    ) {
+      res.status(400).json({ error: '유효한 결제 금액을 입력해 주세요.' });
+      return;
+    }
+    if (currency === 'KRW' && amountKrwRaw <= 0) {
+      res.status(400).json({ error: '원화(KRW) 청구 금액은 0보다 커야 합니다.' });
+      return;
+    }
+    if (currency === 'USD' && amountUsdRaw <= 0) {
+      res.status(400).json({ error: '달러(USD) 청구 금액은 0보다 커야 합니다.' });
+      return;
+    }
+
+    const periodDays =
+      Number.isFinite(periodDaysRaw) && periodDaysRaw >= 0 && periodDaysRaw <= 3650
+        ? Math.round(periodDaysRaw)
+        : 30;
+
+    let linkedUid = /^[a-zA-Z0-9_-]{1,128}$/.test(uidRaw) ? uidRaw : undefined;
+    if (!linkedUid) {
+      const matchedMember = membershipStore
+        .listAll()
+        .find((m) => m.email.trim().toLowerCase() === email);
+      if (matchedMember) {
+        linkedUid = matchedMember.uid;
+      }
+    }
+
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const periodEnd =
+      periodDays > 0
+        ? new Date(nowMs + periodDays * 24 * 60 * 60 * 1000).toISOString()
+        : undefined;
+
+    const invoice = invoiceStore.create({
+      uid: linkedUid,
+      email,
+      customerName: customerName || email.split('@')[0] || '고객',
+      customerBizNo: customerBizNo || undefined,
+      itemName,
+      source: 'manual',
+      paymentMethod: paymentMethod || '계좌이체',
+      currency,
+      amountUsd: Math.round(amountUsdRaw * 100) / 100,
+      amountKrw: Math.round(amountKrwRaw),
+      periodStart: nowIso,
+      periodEnd,
+      issuedAt: nowIso,
+      status: 'paid',
+      note: note || '간이과세자 영수증 · 거래명세서',
+      createdBy: 'admin',
+    });
+
+    if (linkedUid) {
+      const existingMember = membershipStore.get(linkedUid);
+      if (existingMember) {
+        membershipStore.upsert({
+          ...existingMember,
+          latestInvoiceId: invoice.id,
+        });
+      }
+    }
+
+    res.status(201).json({ ok: true, invoice });
+  });
+
+  app.patch('/api/admin/invoices/:id', async (req, res) => {
+    const user = await requireFirebaseUser(req, __dirname);
+    if (!user || user.email !== ADMIN_EMAIL) {
+      res.status(403).json({ error: '관리자 권한이 필요합니다.' });
+      return;
+    }
+
+    const id = typeof req.params.id === 'string' ? req.params.id.trim() : '';
+    const existing = invoiceStore.get(id);
+    if (!existing) {
+      res.status(404).json({ error: '해당 인보이스를 찾을 수 없습니다.' });
+      return;
+    }
+
+    const body = req.body as { status?: unknown } | undefined;
+    const nextStatus =
+      body?.status === 'void'
+        ? ('void' as const)
+        : body?.status === 'paid'
+          ? ('paid' as const)
+          : null;
+    if (!nextStatus) {
+      res.status(400).json({ error: '유효한 인보이스 상태(paid 또는 void)가 필요합니다.' });
+      return;
+    }
+
+    const updated = { ...existing, status: nextStatus };
+    invoiceStore.upsert(updated);
+    res.json({ ok: true, invoice: updated });
+  });
+
+  const uploadSpaceStatePath = path.resolve(
+    __dirname,
+    '.data',
+    'upload-space-state.json'
+  );
+
+  function readDefaultSlot1Dismissed(): boolean {
+    try {
+      if (!fs.existsSync(uploadSpaceStatePath)) return false;
+      const parsed = JSON.parse(
+        fs.readFileSync(uploadSpaceStatePath, 'utf8')
+      ) as { defaultSlot1Dismissed?: unknown };
+      return parsed.defaultSlot1Dismissed === true;
+    } catch {
+      return false;
+    }
+  }
+
+  function writeDefaultSlot1Dismissed(dismissed: boolean): void {
+    try {
+      const dir = path.dirname(uploadSpaceStatePath);
+      fs.mkdirSync(dir, { recursive: true });
+      const tmp = path.resolve(dir, 'upload-space-state.tmp.json');
+      fs.writeFileSync(
+        tmp,
+        JSON.stringify({ defaultSlot1Dismissed: dismissed }, null, 2),
+        'utf8'
+      );
+      fs.renameSync(tmp, uploadSpaceStatePath);
+    } catch {
+      // Ignore write failures on read-only filesystems
+    }
+  }
+
+  app.get('/api/upload-space/default-state', (_req, res) => {
+    res.json({ defaultSlot1Dismissed: readDefaultSlot1Dismissed() });
+  });
+
+  app.post('/api/upload-space/default-state', async (req, res) => {
+    const user = await requireFirebaseUser(req, __dirname);
+    if (!user || user.email !== ADMIN_EMAIL) {
+      res.status(403).json({ error: '관리자 권한이 필요합니다.' });
+      return;
+    }
+    const body = req.body as { defaultSlot1Dismissed?: unknown } | undefined;
+    const dismissed = body?.defaultSlot1Dismissed === true;
+    writeDefaultSlot1Dismissed(dismissed);
+    res.json({ ok: true, defaultSlot1Dismissed: dismissed });
+  });
+
+  function isBlockedInspectHost(hostname: string): boolean {
+    const lower = hostname.toLowerCase();
+    if (
+      lower === 'localhost' ||
+      lower === '0.0.0.0' ||
+      lower === '::1' ||
+      lower.endsWith('.local') ||
+      lower.endsWith('.internal') ||
+      lower === 'metadata.google.internal'
+    ) {
+      return true;
+    }
+    if (/^127\./.test(lower) || /^10\./.test(lower) || /^169\.254\./.test(lower)) {
+      return true;
+    }
+    if (/^192\.168\./.test(lower)) return true;
+    const m172 = lower.match(/^172\.(\d+)\./);
+    if (m172) {
+      const second = Number(m172[1]);
+      if (second >= 16 && second <= 31) return true;
+    }
+    return false;
+  }
+
+  function decodeHtmlEntities(text: string): string {
+    return text
+      .replace(/&amp;/g, '&')
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;/g, "'")
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function extractMetaContent(html: string, attrValue: string): string {
+    const escaped = attrValue.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const patterns = [
+      new RegExp(
+        `<meta[^>]+(?:name|property)=["']${escaped}["'][^>]+content=["']([^"']*)["']`,
+        'i'
+      ),
+      new RegExp(
+        `<meta[^>]+content=["']([^"']*)["'][^>]+(?:name|property)=["']${escaped}["']`,
+        'i'
+      ),
+    ];
+    for (const re of patterns) {
+      const m = html.match(re);
+      if (m?.[1]) return decodeHtmlEntities(m[1]);
+    }
+    return '';
+  }
+
+  app.post('/api/upload-space/inspect-url', async (req, res) => {
+    const user = await requireFirebaseUser(req, __dirname);
+    if (!user || user.email !== ADMIN_EMAIL) {
+      res.status(403).json({ error: '관리자 권한이 필요합니다.' });
+      return;
+    }
+
+    const body = req.body as { url?: unknown } | undefined;
+    const rawUrl = typeof body?.url === 'string' ? body.url.trim() : '';
+    let target: URL;
+    try {
+      target = new URL(rawUrl);
+    } catch {
+      res.status(400).json({ error: '유효한 https:// 또는 http:// 주소를 입력해 주세요.' });
+      return;
+    }
+    if (
+      (target.protocol !== 'https:' && target.protocol !== 'http:') ||
+      isBlockedInspectHost(target.hostname)
+    ) {
+      res.status(400).json({ error: '외부 공개 웹 주소만 불러올 수 있습니다.' });
+      return;
+    }
+
+    try {
+      const response = await fetch(target.toString(), {
+        method: 'GET',
+        signal: AbortSignal.timeout(8000),
+        headers: {
+          'User-Agent': 'HNewsChart-Bot/1.0 (+https://hnewschart.com)',
+          Accept: 'text/html,application/xhtml+xml',
+        },
+      });
+      if (!response.ok) {
+        res.status(502).json({
+          error: `대상 페이지 응답 오류 (HTTP ${response.status})`,
+        });
+        return;
+      }
+
+      const html = (await response.text()).slice(0, 200_000);
+      const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+      const title =
+        extractMetaContent(html, 'og:title') ||
+        (titleMatch?.[1] ? decodeHtmlEntities(titleMatch[1]) : '') ||
+        target.hostname;
+      const description =
+        extractMetaContent(html, 'og:description') ||
+        extractMetaContent(html, 'description');
+
+      const iconMatch =
+        html.match(
+          /<link[^>]+rel=["']apple-touch-icon["'][^>]+href=["']([^"']+)["']/i
+        ) ||
+        html.match(/<link[^>]+rel=["']icon["'][^>]+href=["']([^"']+)["']/i);
+      const rawImage =
+        extractMetaContent(html, 'og:image') || iconMatch?.[1] || '';
+
+      let resolvedImageUrl = '';
+      if (rawImage) {
+        try {
+          const abs = new URL(rawImage, target.origin);
+          if (abs.protocol === 'https:' || abs.protocol === 'http:') {
+            resolvedImageUrl = abs.toString().slice(0, 1024);
+          }
+        } catch {
+          resolvedImageUrl = '';
+        }
+      }
+
+      res.json({
+        title: title.slice(0, 160),
+        description: description.slice(0, 2000),
+        imageUrl: resolvedImageUrl,
+        linkUrl: target.toString().slice(0, 1024),
+      });
+    } catch {
+      res.status(502).json({
+        error: '페이지 정보를 불러오지 못했습니다. 제목과 설명을 직접 입력해 주세요.',
+      });
+    }
   });
 
   app.get('/api/health', (_req, res) => {
@@ -2221,6 +2679,18 @@ async function startServer() {
 
   app.get('/sitemap.xml', (_req, res) => {
     const today = new Date().toISOString().slice(0, 10);
+    const policyPaths = ['/refund', '/terms', '/privacy', '/ip', '/about', '/partner'];
+    const policyEntries = policyPaths
+      .map(
+        (p) =>
+          `  <url>\n` +
+          `    <loc>https://hnewschart.com${p}</loc>\n` +
+          `    <lastmod>${today}</lastmod>\n` +
+          `    <changefreq>monthly</changefreq>\n` +
+          `    <priority>0.6</priority>\n` +
+          `  </url>\n`
+      )
+      .join('');
     res
       .type('application/xml; charset=utf-8')
       .send(
@@ -2232,6 +2702,7 @@ async function startServer() {
           `    <changefreq>hourly</changefreq>\n` +
           `    <priority>1.0</priority>\n` +
           `  </url>\n` +
+          policyEntries +
           `</urlset>\n`
       );
   });
@@ -2301,13 +2772,37 @@ async function startServer() {
     process.env.NODE_ENV === 'production' ||
     (!isDevCommand && fs.existsSync(distIndex));
 
+  let closeViteServer: (() => Promise<void>) | null = null;
+
   if (!isProd) {
-    const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: 'spa',
+    const vitePromise = import('vite')
+      .then(({ createServer: createViteServer }) =>
+        createViteServer({
+          server: {
+            middlewareMode: true,
+            ...(process.env.DISABLE_HMR === 'true' ? { ws: false } : {}),
+          },
+          appType: 'spa',
+        })
+      )
+      .then((vite) => {
+        closeViteServer = () => vite.close();
+        return vite;
+      });
+
+    vitePromise.catch((err) => {
+      console.error('Failed to initialize Vite dev middleware:', err);
+      process.exit(1);
     });
-    app.use(vite.middlewares);
+
+    app.use(async (req, res, next) => {
+      try {
+        const vite = await vitePromise;
+        vite.middlewares(req, res, next);
+      } catch (err) {
+        next(err);
+      }
+    });
   } else {
     app.use(
       express.static(distDir, {
@@ -2351,9 +2846,13 @@ async function startServer() {
 
   const shutdown = (signal: string) => {
     console.log(`Received ${signal}, shutting down HNewsChart server...`);
-    server.close(() => {
-      process.exit(0);
-    });
+    Promise.resolve(closeViteServer ? closeViteServer() : undefined)
+      .catch(() => {})
+      .finally(() => {
+        server.close(() => {
+          process.exit(0);
+        });
+      });
     setTimeout(() => process.exit(0), 5000).unref();
   };
 

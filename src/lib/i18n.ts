@@ -310,7 +310,7 @@ export const UI_MESSAGES: Record<SupportedLanguage, UIMessages> = {
     newsletterGoogleSave: '이메일 · Google 로그인으로 내 구독·스크랩 영구 저장',
     newsletterGoogleConnecting: '계정 연결 중...',
     newsletterProManage: 'Pro 멤버십 관리',
-    newsletterProPromo: '월 4,900원 Pro 멤버십(광고 제거·키워드 알림) 보기',
+    newsletterProPromo: '월 $10 Pro 멤버십(광고 제거·키워드 알림) 보기',
     newsletterAllCategories: '전체 분야',
     newsletterSubmitIdle: '브리핑 신청',
     newsletterSubmitUpdate: '설정 저장 · 발송',
@@ -329,7 +329,7 @@ export const UI_MESSAGES: Record<SupportedLanguage, UIMessages> = {
     footerCopyrightNotice:
       '모든 기사의 저작권은 각 원문 언론사에 있으며, 본 서비스는 요약과 원문 연결을 제공합니다.',
     footerMembershipFeeNotice:
-      '유료 멤버십(월 4,900원)의 대가는 타 언론사 기사 자체를 판매하는 것이 아니라 AI 요약 · 키워드 필터링 · 광고 제거 · 증시 연동 편의 기능에 대한 서비스 이용료입니다.',
+      '유료 멤버십(30일 $10 · 원화 결제 시 환율 기준 정산)의 대가는 타 언론사 기사 자체를 판매하는 것이 아니라 AI 요약 · 키워드 필터링 · 광고 제거 · 증시 연동 편의 기능에 대한 서비스 이용료입니다.',
     footerAbout: '서비스 소개',
     footerTerms: '이용약관',
     footerPrivacy: '개인정보처리방침',
@@ -496,7 +496,7 @@ export const UI_MESSAGES: Record<SupportedLanguage, UIMessages> = {
     newsletterGoogleSave: 'Sign in with Google to sync bookmarks & subscriptions',
     newsletterGoogleConnecting: 'Connecting Google...',
     newsletterProManage: 'Manage Pro Membership',
-    newsletterProPromo: 'View Pro Plan (₩4,900/30d · Ad-free & Watchlist)',
+    newsletterProPromo: 'View Pro Plan ($10/30d · Ad-free & Watchlist)',
     newsletterAllCategories: 'All Categories',
     newsletterSubmitIdle: 'Subscribe',
     newsletterSubmitUpdate: 'Save & Send',
@@ -514,7 +514,7 @@ export const UI_MESSAGES: Record<SupportedLanguage, UIMessages> = {
     footerCopyrightNotice:
       'All article copyrights belong to their respective publishers. This portal provides summaries and direct source links.',
     footerMembershipFeeNotice:
-      'The Pro membership fee (₩4,900/mo) is a service charge for AI summaries, keyword filtering, ad-free reading, and market tools—not the sale of third-party news articles.',
+      'The Pro membership fee ($10/30d) is a service charge for AI summaries, keyword filtering, ad-free reading, and market tools—not the sale of third-party news articles.',
     footerAbout: 'About',
     footerTerms: 'Terms',
     footerPrivacy: 'Privacy',
@@ -682,7 +682,7 @@ export const UI_MESSAGES: Record<SupportedLanguage, UIMessages> = {
     newsletterGoogleSave: 'Googleログインで購読・保存記事を永久保存',
     newsletterGoogleConnecting: 'Googleアカウント接続中...',
     newsletterProManage: 'Proメンバーシップ管理',
-    newsletterProPromo: '月額4,900ウォン Pro会員(広告非表示・通知)を見る',
+    newsletterProPromo: '月額$10 Pro会員(広告非表示・通知)を見る',
     newsletterAllCategories: 'すべての分野',
     newsletterSubmitIdle: '購読を申し込む',
     newsletterSubmitUpdate: '設定保存・送信',
@@ -700,7 +700,7 @@ export const UI_MESSAGES: Record<SupportedLanguage, UIMessages> = {
     footerCopyrightNotice:
       'すべての記事の著作権は各配信メディアに帰属します。本サービスは要約と原文リンクを提供します。',
     footerMembershipFeeNotice:
-      '有料メンバーシップ（月額4,900ウォン）の対価は他社ニュース記事自体の販売ではなく、AI要約・キーワード絞り込み・広告非表示・株価連携機能のサービス利用料です。',
+      '有料メンバーシップ（30日 $10）の対価は他社ニュース記事自体の販売ではなく、AI要約・キーワード絞り込み・広告非表示・株価連携機能のサービス利用料です。',
     footerAbout: 'サービス紹介',
     footerTerms: '利用規約',
     footerPrivacy: 'プライバシー',
@@ -862,7 +862,7 @@ export const UI_MESSAGES: Record<SupportedLanguage, UIMessages> = {
     newsletterGoogleSave: '使用 Google 登录以永久保存订阅与收藏',
     newsletterGoogleConnecting: '正在连接 Google...',
     newsletterProManage: '管理 Pro 会员',
-    newsletterProPromo: '查看月付 4,900 韩元 Pro 会员（免广告·关键词）',
+    newsletterProPromo: '查看 30天 $10 Pro 会员（免广告·关键词）',
     newsletterAllCategories: '全部频道',
     newsletterSubmitIdle: '申请订阅',
     newsletterSubmitUpdate: '保存并发送',
@@ -878,7 +878,7 @@ export const UI_MESSAGES: Record<SupportedLanguage, UIMessages> = {
     footerCopyrightNotice:
       '所有文章版权归原新闻媒体所有，本服务仅提供摘要与原文链接。',
     footerMembershipFeeNotice:
-      '付费会员（每月4,900韩元）的费用并非出售第三方新闻文章本身，而是用于 AI 摘要、关键词过滤、免广告及行情联动等便捷功能的服务使用费。',
+      '付费会员（30天 $10）的费用并非出售第三方新闻文章本身，而是用于 AI 摘要、关键词过滤、免广告及行情联动等便捷功能的服务使用费。',
     footerAbout: '服务介绍',
     footerTerms: '使用条款',
     footerPrivacy: '隐私政策',
@@ -1043,7 +1043,7 @@ export const UI_MESSAGES: Record<SupportedLanguage, UIMessages> = {
     newsletterGoogleSave: 'Inicia sesión con Google para guardar tus suscripciones',
     newsletterGoogleConnecting: 'Conectando con Google...',
     newsletterProManage: 'Gestionar plan Pro',
-    newsletterProPromo: 'Ver plan Pro (₩4.900/30d · Sin anuncios)',
+    newsletterProPromo: 'Ver plan Pro ($10/30d · Sin anuncios)',
     newsletterAllCategories: 'Todas',
     newsletterSubmitIdle: 'Suscribirse',
     newsletterSubmitUpdate: 'Guardar y enviar',
@@ -1059,7 +1059,7 @@ export const UI_MESSAGES: Record<SupportedLanguage, UIMessages> = {
     footerCopyrightNotice:
       'Los derechos de autor pertenecen a cada medio original.',
     footerMembershipFeeNotice:
-      'La tarifa Pro (₩4.900/mes) cubre funciones de IA, filtros, lectura sin anuncios y mercado, no la venta de artículos externos.',
+      'La tarifa Pro ($10/30d) cubre funciones de IA, filtros, lectura sin anuncios y mercado, no la venta de artículos externos.',
     footerAbout: 'Acerca de',
     footerTerms: 'Términos',
     footerPrivacy: 'Privacidad',
@@ -1224,7 +1224,7 @@ export const UI_MESSAGES: Record<SupportedLanguage, UIMessages> = {
     newsletterGoogleSave: 'Connexion Google pour sauvegarder vos abonnements',
     newsletterGoogleConnecting: 'Connexion Google...',
     newsletterProManage: "Gérer l'offre Pro",
-    newsletterProPromo: "Voir l'offre Pro (₩4 900/30j · Sans pub)",
+    newsletterProPromo: "Voir l'offre Pro (10 $/30j · Sans pub)",
     newsletterAllCategories: 'Toutes rubriques',
     newsletterSubmitIdle: "S'abonner",
     newsletterSubmitUpdate: 'Enregistrer et envoyer',
@@ -1240,7 +1240,7 @@ export const UI_MESSAGES: Record<SupportedLanguage, UIMessages> = {
     footerCopyrightNotice:
       'Les droits d’auteur appartiennent à chaque média source.',
     footerMembershipFeeNotice:
-      'L’abonnement Pro (4 900 ₩/mois) couvre les fonctions IA, filtres, lecture sans pub et marchés, et non la vente d’articles tiers.',
+      'L’abonnement Pro (10 $/30j) couvre les fonctions IA, filtres, lecture sans pub et marchés, et non la vente d’articles tiers.',
     footerAbout: 'À propos',
     footerTerms: 'Conditions',
     footerPrivacy: 'Confidentialité',
@@ -1405,7 +1405,7 @@ export const UI_MESSAGES: Record<SupportedLanguage, UIMessages> = {
     newsletterGoogleSave: 'Mit Google anmelden und Abos dauerhaft speichern',
     newsletterGoogleConnecting: 'Google wird verbunden...',
     newsletterProManage: 'Pro-Abo verwalten',
-    newsletterProPromo: 'Pro-Abo ansehen (₩4.900/30T · Werbefrei)',
+    newsletterProPromo: 'Pro-Abo ansehen (10 $/30T · Werbefrei)',
     newsletterAllCategories: 'Alle Ressorts',
     newsletterSubmitIdle: 'Abonnieren',
     newsletterSubmitUpdate: 'Speichern & Senden',
@@ -1421,7 +1421,7 @@ export const UI_MESSAGES: Record<SupportedLanguage, UIMessages> = {
     footerCopyrightNotice:
       'Alle Urheberrechte liegen bei den jeweiligen Originalverlagen.',
     footerMembershipFeeNotice:
-      'Der Pro-Beitrag (4.900 ₩/Monat) gilt für KI-Zusammenfassungen, Filter, werbefreies Lesen und Börsentools — nicht für externe Artikel.',
+      'Der Pro-Beitrag (10 $/30T) gilt für KI-Zusammenfassungen, Filter, werbefreies Lesen und Börsentools — nicht für externe Artikel.',
     footerAbout: 'Über uns',
     footerTerms: 'AGB',
     footerPrivacy: 'Datenschutz',
@@ -1585,7 +1585,7 @@ export const UI_MESSAGES: Record<SupportedLanguage, UIMessages> = {
     newsletterGoogleSave: 'Đăng nhập Google để lưu đồng bộ đăng ký',
     newsletterGoogleConnecting: 'Đang kết nối Google...',
     newsletterProManage: 'Quản lý gói Pro',
-    newsletterProPromo: 'Xem gói Pro (₩4.900/30 ngày · Không quảng cáo)',
+    newsletterProPromo: 'Xem gói Pro ($10/30 ngày · Không quảng cáo)',
     newsletterAllCategories: 'Tất cả chuyên mục',
     newsletterSubmitIdle: 'Đăng ký',
     newsletterSubmitUpdate: 'Lưu & Gửi',
@@ -1601,7 +1601,7 @@ export const UI_MESSAGES: Record<SupportedLanguage, UIMessages> = {
     footerCopyrightNotice:
       'Bản quyền bài viết thuộc về các cơ quan báo chí gốc.',
     footerMembershipFeeNotice:
-      'Phí gói Pro (4.900 ₩/tháng) là phí dịch vụ cho tóm tắt AI, lọc từ khóa, không quảng cáo và chứng khoán, không phải bán bài báo gốc.',
+      'Phí gói Pro ($10/30 ngày) là phí dịch vụ cho tóm tắt AI, lọc từ khóa, không quảng cáo và chứng khoán, không phải bán bài báo gốc.',
     footerAbout: 'Giới thiệu',
     footerTerms: 'Điều khoản',
     footerPrivacy: 'Bảo mật',

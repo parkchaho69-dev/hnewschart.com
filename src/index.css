@@ -31,3 +31,41 @@
     scroll-behavior: auto;
   }
 }
+
+@media print {
+  @page {
+    size: A4;
+    margin: 12mm;
+  }
+
+  body.printing-invoice {
+    background-color: #ffffff !important;
+  }
+
+  body.printing-invoice #root {
+    display: none !important;
+  }
+
+  body.printing-invoice .invoice-print-backdrop {
+    position: static !important;
+    inset: auto !important;
+    background: transparent !important;
+    backdrop-filter: none !important;
+    padding: 0 !important;
+    display: block !important;
+  }
+
+  body.printing-invoice .invoice-print-dialog {
+    max-height: none !important;
+    max-width: none !important;
+    width: 100% !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    overflow: visible !important;
+  }
+
+  body.printing-invoice .invoice-no-print {
+    display: none !important;
+  }
+}
+

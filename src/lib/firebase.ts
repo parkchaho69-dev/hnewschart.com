@@ -7,20 +7,30 @@ import {
   browserLocalPersistence,
 } from 'firebase/auth';
 import {
+  DocumentData,
+  QueryConstraint,
+  QueryDocumentSnapshot,
   Timestamp,
+  WriteBatch,
   collection,
   deleteDoc,
   doc,
+  documentId,
+  getCountFromServer,
   getDoc,
   getDocFromServer,
   getDocs,
   getFirestore,
+  initializeFirestore,
   limit,
+  orderBy,
   query,
   serverTimestamp,
   setDoc,
+  startAfter,
   updateDoc,
   where,
+  writeBatch,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 import {
@@ -30,9 +40,20 @@ import {
 } from '../types/news';
 
 export const ADMIN_EMAIL = 'a01063521475@gmail.com';
+export const BOOKMARKS_PAGE_SIZE = 20;
+export const SUBSCRIPTIONS_PAGE_SIZE = 20;
+export const WATCHLIST_MAX_ITEMS = 10;
+const FIRESTORE_BATCH_LIMIT = 450;
 
 const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+export const db =
+  typeof window !== 'undefined'
+    ? initializeFirestore(
+        app,
+        { experimentalForceLongPolling: true },
+        firebaseConfig.firestoreDatabaseId
+      )
+    : getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 
 setPersistence(auth, browserLocalPersistence).catch(() => {
@@ -122,6 +143,19 @@ export function isQuotaExceededMessage(message: string): boolean {
   );
 }
 
+export function isFirestoreOfflineError(error: unknown): boolean {
+  const code =
+    typeof (error as { code?: unknown })?.code === 'string'
+      ? (error as { code: string }).code
+      : '';
+  const message = error instanceof Error ? error.message : String(error || '');
+  return (
+    code === 'unavailable' ||
+    message.includes('the client is offline') ||
+    message.includes('Could not reach Cloud Firestore backend')
+  );
+}
+
 const DOC_ID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
 
 export function isValidDocId(id: string): boolean {
@@ -133,7 +167,12 @@ function clampString(value: unknown, maxLength: number): string {
   return value.trim().slice(0, maxLength);
 }
 
-function clampNumber(value: unknown, min: number, max: number, fallback: number): number {
+function clampNumber(
+  value: unknown,
+  min: number,
+  max: number,
+  fallback: number
+): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
   return Math.min(max, Math.max(min, value));
 }
@@ -179,19 +218,76 @@ export interface FirestoreSubscription {
   updatedAt?: Timestamp;
 }
 
+// Session cache avoids redundant getDoc(users/{uid}) reads on every auth tick or write
+const verifiedProfileDisplayNames = new Map<string, string>();
+
+export function clearCachedUserProfile(uid?: string): void {
+  if (uid) {
+    verifiedProfileDisplayNames.delete(uid);
+  } else {
+    verifiedProfileDisplayNames.clear();
+  }
+}
+
+async function stageUserProfileInBatch(
+  user: User,
+  batch: WriteBatch
+): Promise<void> {
+  if (!user.uid || !isValidDocId(user.uid)) {
+    throw new Error('유효하지 않은 사용자 식별자입니다.');
+  }
+  const safeDisplayName = clampString(user.displayName || user.email || '', 100);
+  if (verifiedProfileDisplayNames.get(user.uid) === safeDisplayName) {
+    return;
+  }
+
+  const profilePath = `users/${user.uid}`;
+  const profileRef = doc(db, 'users', user.uid);
+  let existingSnap;
+  try {
+    existingSnap = await getDoc(profileRef);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, profilePath);
+  }
+
+  if (!existingSnap.exists()) {
+    batch.set(profileRef, {
+      uid: user.uid,
+      displayName: safeDisplayName,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } else if (existingSnap.data()?.displayName !== safeDisplayName) {
+    batch.update(profileRef, {
+      displayName: safeDisplayName,
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  verifiedProfileDisplayNames.set(user.uid, safeDisplayName);
+}
+
 export async function ensureUserProfile(user: User): Promise<void> {
   if (!user.uid || !isValidDocId(user.uid)) {
     throw new Error('유효하지 않은 사용자 식별자입니다.');
   }
 
+  const safeDisplayName = clampString(user.displayName || user.email || '', 100);
+  if (verifiedProfileDisplayNames.get(user.uid) === safeDisplayName) {
+    return;
+  }
+
   const profilePath = `users/${user.uid}`;
   const profileRef = doc(db, 'users', user.uid);
-  const safeDisplayName = clampString(user.displayName || user.email || '', 100);
 
   let existingSnap;
   try {
     existingSnap = await getDoc(profileRef);
   } catch (error) {
+    if (isFirestoreOfflineError(error)) {
+      console.warn(`Firestore offline while reading ${profilePath}; skipping profile sync.`);
+      return;
+    }
     handleFirestoreError(error, OperationType.GET, profilePath);
   }
 
@@ -203,7 +299,12 @@ export async function ensureUserProfile(user: User): Promise<void> {
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+      verifiedProfileDisplayNames.set(user.uid, safeDisplayName);
     } catch (error) {
+      if (isFirestoreOfflineError(error)) {
+        console.warn(`Firestore offline while creating ${profilePath}; skipping profile sync.`);
+        return;
+      }
       handleFirestoreError(error, OperationType.CREATE, profilePath);
     }
     return;
@@ -217,8 +318,75 @@ export async function ensureUserProfile(user: User): Promise<void> {
         updatedAt: serverTimestamp(),
       });
     } catch (error) {
+      if (isFirestoreOfflineError(error)) {
+        console.warn(`Firestore offline while updating ${profilePath}; skipping profile sync.`);
+        return;
+      }
       handleFirestoreError(error, OperationType.UPDATE, profilePath);
     }
+  }
+  verifiedProfileDisplayNames.set(user.uid, safeDisplayName);
+}
+
+export async function syncUserDisplayNameBatch(user: User): Promise<void> {
+  if (!user.uid || !isValidDocId(user.uid)) return;
+  const safeDisplayName = clampString(user.displayName || user.email || '', 100);
+  const profileRef = doc(db, 'users', user.uid);
+  const subRef = doc(db, 'subscriptions', user.uid);
+
+  try {
+    const [profileSnap, subSnap] = await Promise.all([
+      getDoc(profileRef),
+      getDoc(subRef),
+    ]);
+
+    const batch = writeBatch(db);
+    let hasWrites = false;
+
+    if (!profileSnap.exists()) {
+      batch.set(profileRef, {
+        uid: user.uid,
+        displayName: safeDisplayName,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      hasWrites = true;
+    } else if (profileSnap.data()?.displayName !== safeDisplayName) {
+      batch.update(profileRef, {
+        displayName: safeDisplayName,
+        updatedAt: serverTimestamp(),
+      });
+      hasWrites = true;
+    }
+
+    if (subSnap.exists() && subSnap.data()?.displayName !== safeDisplayName) {
+      batch.update(subRef, {
+        displayName: clampString(user.displayName || '', 100),
+        updatedAt: serverTimestamp(),
+      });
+      hasWrites = true;
+    }
+
+    if (hasWrites) {
+      await batch.commit();
+    }
+    verifiedProfileDisplayNames.set(user.uid, safeDisplayName);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `users/${user.uid}`);
+  }
+}
+
+export async function fetchUserSubscription(
+  user: User
+): Promise<FirestoreSubscription | null> {
+  if (!user.uid || !isValidDocId(user.uid)) return null;
+  const subPath = `subscriptions/${user.uid}`;
+  try {
+    const snap = await getDoc(doc(db, 'subscriptions', user.uid));
+    if (!snap.exists()) return null;
+    return snap.data() as FirestoreSubscription;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, subPath);
   }
 }
 
@@ -231,7 +399,9 @@ export async function upsertSubscription(
     throw new Error('구독 저장을 위해 확인된 이메일 계정이 필요합니다.');
   }
 
-  const safeCategory: NewsCategory = VALID_SUBSCRIPTION_CATEGORIES.includes(category)
+  const safeCategory: NewsCategory = VALID_SUBSCRIPTION_CATEGORIES.includes(
+    category
+  )
     ? category
     : '전체';
   const safeDisplayName = clampString(user.displayName || '', 100);
@@ -247,32 +417,147 @@ export async function upsertSubscription(
     handleFirestoreError(error, OperationType.GET, subPath);
   }
 
+  const batch = writeBatch(db);
+  await stageUserProfileInBatch(user, batch);
+
   if (existingSnap.exists()) {
-    try {
-      await updateDoc(subRef, {
-        category: safeCategory,
-        active,
-        displayName: safeDisplayName,
-        updatedAt: serverTimestamp(),
-      });
-    } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, subPath);
-    }
+    batch.update(subRef, {
+      category: safeCategory,
+      active,
+      displayName: safeDisplayName,
+      updatedAt: serverTimestamp(),
+    });
   } else {
-    try {
-      await setDoc(subRef, {
-        uid: user.uid,
-        email: safeEmail,
-        displayName: safeDisplayName,
-        category: safeCategory,
-        active,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    } catch (error) {
-      handleFirestoreError(error, OperationType.CREATE, subPath);
-    }
+    batch.set(subRef, {
+      uid: user.uid,
+      email: safeEmail,
+      displayName: safeDisplayName,
+      category: safeCategory,
+      active,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
   }
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, subPath);
+  }
+}
+
+export interface SubscriptionStatsSummary {
+  total: number;
+  active: number;
+  byCategory: Record<NewsCategory, number>;
+}
+
+export async function fetchSubscriptionStatsFromFirestore(): Promise<SubscriptionStatsSummary> {
+  const subsCol = collection(db, 'subscriptions');
+  try {
+    const [totalSnap, activeSnap, ...categorySnaps] = await Promise.all([
+      getCountFromServer(subsCol),
+      getCountFromServer(query(subsCol, where('active', '==', true))),
+      ...VALID_SUBSCRIPTION_CATEGORIES.map((cat) =>
+        getCountFromServer(
+          query(
+            subsCol,
+            where('active', '==', true),
+            where('category', '==', cat)
+          )
+        )
+      ),
+    ]);
+
+    const byCategory: Record<NewsCategory, number> = {
+      전체: 0,
+      정치: 0,
+      경제: 0,
+      'IT/과학': 0,
+      사회: 0,
+    };
+    VALID_SUBSCRIPTION_CATEGORIES.forEach((cat, idx) => {
+      byCategory[cat] = categorySnaps[idx]?.data().count ?? 0;
+    });
+
+    return {
+      total: totalSnap.data().count,
+      active: activeSnap.data().count,
+      byCategory,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'subscriptions');
+  }
+}
+
+export interface SubscriptionsPageResult {
+  items: FirestoreSubscription[];
+  lastDoc: QueryDocumentSnapshot<DocumentData> | null;
+  hasMore: boolean;
+}
+
+export async function fetchSubscriptionsPage(options?: {
+  pageSize?: number;
+  cursor?: QueryDocumentSnapshot<DocumentData> | null;
+  categoryFilter?: NewsCategory | 'ALL';
+  activeFilter?: 'all' | 'active' | 'inactive';
+}): Promise<SubscriptionsPageResult> {
+  const pageSize = Math.min(100, Math.max(1, options?.pageSize ?? SUBSCRIPTIONS_PAGE_SIZE));
+  const constraints: QueryConstraint[] = [];
+
+  if (options?.activeFilter === 'active') {
+    constraints.push(where('active', '==', true));
+  } else if (options?.activeFilter === 'inactive') {
+    constraints.push(where('active', '==', false));
+  }
+
+  if (
+    options?.categoryFilter &&
+    options.categoryFilter !== 'ALL' &&
+    VALID_SUBSCRIPTION_CATEGORIES.includes(options.categoryFilter)
+  ) {
+    constraints.push(where('category', '==', options.categoryFilter));
+  }
+
+  constraints.push(orderBy('updatedAt', 'desc'), orderBy(documentId(), 'desc'));
+  if (options?.cursor) {
+    constraints.push(startAfter(options.cursor));
+  }
+  constraints.push(limit(pageSize + 1));
+
+  try {
+    const snap = await getDocs(query(collection(db, 'subscriptions'), ...constraints));
+    const hasMore = snap.docs.length > pageSize;
+    const pageDocs = hasMore ? snap.docs.slice(0, pageSize) : snap.docs;
+    const items = pageDocs.map((d) => d.data() as FirestoreSubscription);
+    const lastDoc = pageDocs.length > 0 ? pageDocs[pageDocs.length - 1] : null;
+    return { items, lastDoc, hasMore };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'subscriptions');
+  }
+}
+
+export async function fetchAllSubscriptionsForExport(options?: {
+  categoryFilter?: NewsCategory | 'ALL';
+  activeFilter?: 'all' | 'active' | 'inactive';
+}): Promise<FirestoreSubscription[]> {
+  const collected: FirestoreSubscription[] = [];
+  let cursor: QueryDocumentSnapshot<DocumentData> | null = null;
+  let hasMore = true;
+
+  while (hasMore) {
+    const page = await fetchSubscriptionsPage({
+      pageSize: 100,
+      cursor,
+      categoryFilter: options?.categoryFilter,
+      activeFilter: options?.activeFilter,
+    });
+    collected.push(...page.items);
+    cursor = page.lastDoc;
+    hasMore = page.hasMore && cursor !== null;
+  }
+
+  return collected;
 }
 
 export async function adminSetSubscriptionActive(
@@ -293,6 +578,30 @@ export async function adminSetSubscriptionActive(
   }
 }
 
+export async function adminBatchSetSubscriptionsActive(
+  targetUids: string[],
+  active: boolean
+): Promise<void> {
+  const validUids = Array.from(new Set(targetUids)).filter(isValidDocId);
+  if (validUids.length === 0) return;
+
+  for (let i = 0; i < validUids.length; i += FIRESTORE_BATCH_LIMIT) {
+    const chunk = validUids.slice(i, i + FIRESTORE_BATCH_LIMIT);
+    const batch = writeBatch(db);
+    for (const uid of chunk) {
+      batch.update(doc(db, 'subscriptions', uid), {
+        active,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    try {
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, 'subscriptions');
+    }
+  }
+}
+
 export async function adminDeleteSubscription(targetUid: string): Promise<void> {
   if (!isValidDocId(targetUid)) {
     throw new Error('유효하지 않은 구독자 ID입니다.');
@@ -305,15 +614,120 @@ export async function adminDeleteSubscription(targetUid: string): Promise<void> 
   }
 }
 
+export async function adminBatchDeleteSubscriptions(
+  targetUids: string[]
+): Promise<void> {
+  const validUids = Array.from(new Set(targetUids)).filter(isValidDocId);
+  if (validUids.length === 0) return;
+
+  for (let i = 0; i < validUids.length; i += FIRESTORE_BATCH_LIMIT) {
+    const chunk = validUids.slice(i, i + FIRESTORE_BATCH_LIMIT);
+    const batch = writeBatch(db);
+    for (const uid of chunk) {
+      batch.delete(doc(db, 'subscriptions', uid));
+    }
+    try {
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, 'subscriptions');
+    }
+  }
+}
+
+function mapBookmarkDocToArticle(
+  item: QueryDocumentSnapshot<DocumentData>
+): NewsArticle {
+  const data = item.data();
+  return {
+    id: String(data.articleId || item.id),
+    category: data.category,
+    press: String(data.press || ''),
+    pressInitial: String(data.pressInitial || ''),
+    title: String(data.title || ''),
+    summary: String(data.summary || ''),
+    content: Array.isArray(data.content)
+      ? data.content.filter((line): line is string => typeof line === 'string')
+      : [],
+    publishedAt: String(data.publishedAt || ''),
+    publishedMinutesAgo: Number(data.publishedMinutesAgo ?? 0),
+    readMinutes: Number(data.readMinutes ?? 2),
+    chartRank: Number(data.chartRank ?? 1),
+    reporter: String(data.reporter || ''),
+    url: data.url ? String(data.url) : undefined,
+    imageUrl: data.imageUrl ? String(data.imageUrl) : undefined,
+    imageAlt: String(data.imageAlt || ''),
+  };
+}
+
+export async function fetchUserBookmarksCount(user: User): Promise<number> {
+  if (!user.uid || !isValidDocId(user.uid)) return 0;
+  const bookmarksPath = `users/${user.uid}/bookmarks`;
+  try {
+    const q = query(
+      collection(db, 'users', user.uid, 'bookmarks'),
+      where('uid', '==', user.uid)
+    );
+    const snap = await getCountFromServer(q);
+    return snap.data().count;
+  } catch (error) {
+    if (isFirestoreOfflineError(error)) {
+      console.warn(`Firestore offline while counting ${bookmarksPath}.`);
+      return 0;
+    }
+    handleFirestoreError(error, OperationType.LIST, bookmarksPath);
+  }
+}
+
+export interface BookmarksPageResult {
+  items: NewsArticle[];
+  lastDoc: QueryDocumentSnapshot<DocumentData> | null;
+  hasMore: boolean;
+}
+
+export async function fetchUserBookmarksPage(
+  user: User,
+  options?: {
+    pageSize?: number;
+    cursor?: QueryDocumentSnapshot<DocumentData> | null;
+  }
+): Promise<BookmarksPageResult> {
+  if (!user.uid || !isValidDocId(user.uid)) {
+    return { items: [], lastDoc: null, hasMore: false };
+  }
+  const pageSize = Math.min(50, Math.max(1, options?.pageSize ?? BOOKMARKS_PAGE_SIZE));
+  const bookmarksPath = `users/${user.uid}/bookmarks`;
+
+  const constraints: QueryConstraint[] = [
+    where('uid', '==', user.uid),
+    orderBy('savedAt', 'desc'),
+    orderBy(documentId(), 'desc'),
+  ];
+  if (options?.cursor) {
+    constraints.push(startAfter(options.cursor));
+  }
+  constraints.push(limit(pageSize + 1));
+
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'users', user.uid, 'bookmarks'), ...constraints)
+    );
+    const hasMore = snap.docs.length > pageSize;
+    const pageDocs = hasMore ? snap.docs.slice(0, pageSize) : snap.docs;
+    const items = pageDocs.map(mapBookmarkDocToArticle);
+    const lastDoc = pageDocs.length > 0 ? pageDocs[pageDocs.length - 1] : null;
+    return { items, lastDoc, hasMore };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, bookmarksPath);
+  }
+}
+
 export async function saveBookmarkToFirestore(
   user: User,
   article: NewsArticle
-): Promise<void> {
+): Promise<NewsArticle> {
   if (!isValidDocId(user.uid) || !isValidDocId(article.id)) {
     throw new Error('유효하지 않은 기사 또는 사용자 식별자입니다.');
   }
-
-  await ensureUserProfile(user);
 
   const safeCategory: ArticleSectionCategory = VALID_ARTICLE_CATEGORIES.includes(
     article.category
@@ -322,34 +736,71 @@ export async function saveBookmarkToFirestore(
     : '사회';
 
   const safePress = clampString(article.press || '뉴스', 80) || '뉴스';
+  const safePressInitial = clampString(article.pressInitial || '뉴', 8) || '뉴';
+  const safeTitle = clampString(article.title, 300) || '제목 없음';
   const safeLinkGuide = `${safePress} · ${safeCategory} 원문 링크`;
+  const safePublishedAt = clampString(article.publishedAt, 64);
+  const safePublishedMinutesAgo = clampNumber(
+    article.publishedMinutesAgo,
+    0,
+    10000000,
+    0
+  );
+  const safeReadMinutes = clampNumber(article.readMinutes, 1, 120, 2);
+  const safeChartRank = clampNumber(article.chartRank, 1, 500, 1);
+  const safeReporter = clampString(article.reporter, 80);
+  const safeUrl = sanitizeHttpUrl(article.url);
+  const safeImageAlt = clampString(`${safePress} - ${article.title}`, 300);
 
   const bookmarkPath = `users/${user.uid}/bookmarks/${article.id}`;
   const bookmarkRef = doc(db, 'users', user.uid, 'bookmarks', article.id);
 
+  // Batch parent profile ensure + bookmark create in one atomic commit
+  const batch = writeBatch(db);
+  await stageUserProfileInBatch(user, batch);
+  batch.set(bookmarkRef, {
+    uid: user.uid,
+    articleId: article.id,
+    category: safeCategory,
+    press: safePress,
+    pressInitial: safePressInitial,
+    title: safeTitle,
+    summary: safeLinkGuide,
+    content: [safeLinkGuide],
+    publishedAt: safePublishedAt,
+    publishedMinutesAgo: safePublishedMinutesAgo,
+    readMinutes: safeReadMinutes,
+    chartRank: safeChartRank,
+    reporter: safeReporter,
+    url: safeUrl,
+    imageUrl: '',
+    imageAlt: safeImageAlt,
+    savedAt: serverTimestamp(),
+  });
+
   try {
-    await setDoc(bookmarkRef, {
-      uid: user.uid,
-      articleId: article.id,
-      category: safeCategory,
-      press: safePress,
-      pressInitial: clampString(article.pressInitial || '뉴', 8) || '뉴',
-      title: clampString(article.title, 300) || '제목 없음',
-      summary: safeLinkGuide,
-      content: [safeLinkGuide],
-      publishedAt: clampString(article.publishedAt, 64),
-      publishedMinutesAgo: clampNumber(article.publishedMinutesAgo, 0, 10000000, 0),
-      readMinutes: clampNumber(article.readMinutes, 1, 120, 2),
-      chartRank: clampNumber(article.chartRank, 1, 500, 1),
-      reporter: clampString(article.reporter, 80),
-      url: sanitizeHttpUrl(article.url),
-      imageUrl: '',
-      imageAlt: clampString(`${safePress} - ${article.title}`, 300),
-      savedAt: serverTimestamp(),
-    });
+    await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, bookmarkPath);
   }
+
+  return {
+    id: article.id,
+    category: safeCategory,
+    press: safePress,
+    pressInitial: safePressInitial,
+    title: safeTitle,
+    summary: safeLinkGuide,
+    content: [safeLinkGuide],
+    publishedAt: safePublishedAt,
+    publishedMinutesAgo: safePublishedMinutesAgo,
+    readMinutes: safeReadMinutes,
+    chartRank: safeChartRank,
+    reporter: safeReporter,
+    url: safeUrl || undefined,
+    imageUrl: undefined,
+    imageAlt: safeImageAlt,
+  };
 }
 
 export async function removeBookmarkFromFirestore(
@@ -365,6 +816,31 @@ export async function removeBookmarkFromFirestore(
     await deleteDoc(doc(db, 'users', user.uid, 'bookmarks', articleId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, bookmarkPath);
+  }
+}
+
+export async function batchRemoveBookmarksFromFirestore(
+  user: User,
+  articleIds: string[]
+): Promise<void> {
+  if (!isValidDocId(user.uid)) {
+    throw new Error('유효하지 않은 사용자 식별자입니다.');
+  }
+  const validIds = Array.from(new Set(articleIds)).filter(isValidDocId);
+  if (validIds.length === 0) return;
+
+  const bookmarksPath = `users/${user.uid}/bookmarks`;
+  for (let i = 0; i < validIds.length; i += FIRESTORE_BATCH_LIMIT) {
+    const chunk = validIds.slice(i, i + FIRESTORE_BATCH_LIMIT);
+    const batch = writeBatch(db);
+    for (const id of chunk) {
+      batch.delete(doc(db, 'users', user.uid, 'bookmarks', id));
+    }
+    try {
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, bookmarksPath);
+    }
   }
 }
 
@@ -384,10 +860,39 @@ export function buildWatchlistKeywordId(keyword: string): string {
   return `kw_${hex}`;
 }
 
+export async function fetchWatchlistKeywordsFromFirestore(
+  user: User
+): Promise<WatchlistKeyword[]> {
+  if (!user.uid || !isValidDocId(user.uid)) return [];
+  const watchPath = `users/${user.uid}/watchlist`;
+  try {
+    const q = query(
+      collection(db, 'users', user.uid, 'watchlist'),
+      where('uid', '==', user.uid),
+      orderBy('createdAt', 'desc'),
+      orderBy(documentId(), 'desc'),
+      limit(WATCHLIST_MAX_ITEMS)
+    );
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((item) => {
+        const data = item.data();
+        return {
+          keywordId: String(data.keywordId || item.id),
+          keyword: String(data.keyword || ''),
+          createdAt: data.createdAt as Timestamp | undefined,
+        };
+      })
+      .filter((item) => Boolean(item.keyword));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, watchPath);
+  }
+}
+
 export async function addWatchlistKeywordToFirestore(
   user: User,
   rawKeyword: string
-): Promise<void> {
+): Promise<WatchlistKeyword> {
   const keyword = clampString(rawKeyword, 30);
   if (!keyword) {
     throw new Error('키워드를 입력해 주세요.');
@@ -401,19 +906,27 @@ export async function addWatchlistKeywordToFirestore(
     throw new Error('유효하지 않은 키워드 식별자입니다.');
   }
 
-  await ensureUserProfile(user);
-
   const watchPath = `users/${user.uid}/watchlist/${keywordId}`;
+  const batch = writeBatch(db);
+  await stageUserProfileInBatch(user, batch);
+  batch.set(doc(db, 'users', user.uid, 'watchlist', keywordId), {
+    uid: user.uid,
+    keywordId,
+    keyword,
+    createdAt: serverTimestamp(),
+  });
+
   try {
-    await setDoc(doc(db, 'users', user.uid, 'watchlist', keywordId), {
-      uid: user.uid,
-      keywordId,
-      keyword,
-      createdAt: serverTimestamp(),
-    });
+    await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, watchPath);
   }
+
+  return {
+    keywordId,
+    keyword,
+    createdAt: Timestamp.now(),
+  };
 }
 
 export async function removeWatchlistKeywordFromFirestore(
@@ -557,8 +1070,13 @@ export async function deleteSiteAdFromFirestore(): Promise<void> {
   }
 }
 
-export type UploadSlotCategory = '기획/공지' | '정치' | '경제' | 'IT/과학' | '사회';
-export type UploadSlotMediaType = 'none' | 'image' | 'youtube';
+export type UploadSlotCategory =
+  | '기획/공지'
+  | '정치'
+  | '경제'
+  | 'IT/과학'
+  | '사회';
+export type UploadSlotMediaType = 'none' | 'image' | 'youtube' | 'embed';
 
 export const UPLOAD_SLOT_CATEGORIES: UploadSlotCategory[] = [
   '기획/공지',
@@ -626,7 +1144,9 @@ function parseUploadSlotDoc(
     : '기획/공지';
 
   const mediaType: UploadSlotMediaType =
-    raw.mediaType === 'image' || raw.mediaType === 'youtube'
+    raw.mediaType === 'image' ||
+    raw.mediaType === 'youtube' ||
+    raw.mediaType === 'embed'
       ? raw.mediaType
       : 'none';
 
@@ -658,6 +1178,7 @@ export async function fetchPublishedUploadSlots(): Promise<FirestoreUploadSlot[]
     const q = query(
       collection(db, 'upload_slots'),
       where('published', '==', true),
+      orderBy('slotNumber', 'asc'),
       limit(20)
     );
     const snap = await getDocs(q);
@@ -671,17 +1192,23 @@ export async function fetchPublishedUploadSlots(): Promise<FirestoreUploadSlot[]
         items.push(parsed);
       }
     });
-    return items.sort((a, b) => a.slotNumber - b.slotNumber);
+    return items;
   } catch (error) {
     console.warn('Unable to load published upload_slots from Firestore:', error);
     return [];
   }
 }
 
-export async function fetchAllUploadSlotsForAdmin(): Promise<FirestoreUploadSlot[]> {
+export async function fetchAllUploadSlotsForAdmin(): Promise<
+  FirestoreUploadSlot[]
+> {
   const colPath = 'upload_slots';
   try {
-    const q = query(collection(db, 'upload_slots'), limit(20));
+    const q = query(
+      collection(db, 'upload_slots'),
+      orderBy('slotNumber', 'asc'),
+      limit(20)
+    );
     const snap = await getDocs(q);
     const items: FirestoreUploadSlot[] = [];
     snap.forEach((docSnap) => {
@@ -693,7 +1220,7 @@ export async function fetchAllUploadSlotsForAdmin(): Promise<FirestoreUploadSlot
         items.push(parsed);
       }
     });
-    return items.sort((a, b) => a.slotNumber - b.slotNumber);
+    return items;
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, colPath);
   }
@@ -724,7 +1251,9 @@ export async function saveUploadSlotToFirestore(
     ? input.category
     : '기획/공지';
   const mediaType: UploadSlotMediaType =
-    input.mediaType === 'image' || input.mediaType === 'youtube'
+    input.mediaType === 'image' ||
+    input.mediaType === 'youtube' ||
+    input.mediaType === 'embed'
       ? input.mediaType
       : 'none';
   const safeYoutubeId =
@@ -732,7 +1261,7 @@ export async function saveUploadSlotToFirestore(
       ? input.youtubeId.trim()
       : '';
   const safeImageUrl =
-    mediaType === 'image'
+    mediaType === 'image' || mediaType === 'embed'
       ? sanitizeHttpUrl(input.imageUrl)
       : safeYoutubeId
         ? `https://i.ytimg.com/vi/${safeYoutubeId}/hqdefault.jpg`
@@ -744,7 +1273,9 @@ export async function saveUploadSlotToFirestore(
     category,
     title,
     body: clampString(input.body, 2000),
-    author: clampString(input.author || 'H뉴스차트 편집부', 60) || 'H뉴스차트 편집부',
+    author:
+      clampString(input.author || 'H뉴스차트 편집부', 60) ||
+      'H뉴스차트 편집부',
     mediaType,
     imageUrl: safeImageUrl,
     youtubeId: safeYoutubeId,
@@ -781,5 +1312,3 @@ export async function deleteUploadSlotFromFirestore(
     handleFirestoreError(error, OperationType.DELETE, slotPath);
   }
 }
-
-

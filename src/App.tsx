@@ -16,6 +16,7 @@ import { ArticleModal } from './components/ArticleModal';
 import { AuthModal } from './components/AuthModal';
 import { CategoryTabs } from './components/CategoryTabs';
 import { EcommerceGuideModal } from './components/EcommerceGuideModal';
+import { IbkEscrowBadge } from './components/IbkEscrowBadge';
 import { KakaoShareModal } from './components/KakaoShareModal';
 import { LiveAiThreeLineBrief } from './components/LiveAiThreeLineBrief';
 import { MarketIndicesBar } from './components/MarketIndicesBar';
@@ -23,6 +24,7 @@ import { MembershipModal } from './components/MembershipModal';
 import { NewsChartList } from './components/NewsChartList';
 import { NewsHeader } from './components/NewsHeader';
 import { PolicyDocType, PolicyModal } from './components/PolicyModal';
+import { PolicyStandalonePage } from './components/PolicyStandalonePage';
 import { PressDomainsDirectory } from './components/PressDomainsDirectory';
 import { UploadSpaceModal } from './components/UploadSpaceModal';
 import { UploadSpaceSection } from './components/UploadSpaceSection';
@@ -36,15 +38,15 @@ import {
   buildArticleSharePayload,
   type KakaoSharePayload,
 } from './lib/kakaoShare';
-import {
-  isQuotaExceededMessage,
-  removeBookmarkFromFirestore,
-  saveBookmarkToFirestore,
-} from './lib/firebase';
+import { isQuotaExceededMessage } from './lib/firebase';
 import {
   formatUpdatedTimeLocalized,
   localizeBusinessField,
 } from './lib/i18n';
+import {
+  getPolicyPath,
+  parsePolicyRouteFromLocation,
+} from './lib/policyRoutes';
 import { NewsArticle, NewsCategory } from './types/news';
 
 const STORAGE_KEY = 'hnewschart_saved_articles_v1';
@@ -59,6 +61,15 @@ export default function App() {
     user,
     isEmailVerified,
     firestoreBookmarks,
+    bookmarkCount,
+    bookmarksLoaded,
+    hasMoreBookmarks,
+    isLoadingBookmarks,
+    ensureBookmarksLoaded,
+    loadMoreBookmarks,
+    saveBookmark,
+    removeBookmark,
+    batchRemoveBookmarks,
     membership,
     checkoutNotice,
     clearCheckoutNotice,
@@ -96,6 +107,8 @@ export default function App() {
   const [activePolicyDoc, setActivePolicyDoc] = useState<PolicyDocType | null>(
     null
   );
+  const [standalonePolicyDoc, setStandalonePolicyDoc] =
+    useState<PolicyDocType | null>(() => parsePolicyRouteFromLocation());
   const [showAdminSubscribers, setShowAdminSubscribers] = useState(false);
   const [showMembershipModal, setShowMembershipModal] = useState(false);
   const [showEcommerceGuide, setShowEcommerceGuide] = useState(false);
@@ -108,6 +121,8 @@ export default function App() {
     useState<KakaoSharePayload | null>(null);
   const [handledInitialArticleParam, setHandledInitialArticleParam] =
     useState(false);
+  const [confirmClearBookmarks, setConfirmClearBookmarks] = useState(false);
+  const [isClearingBookmarks, setIsClearingBookmarks] = useState(false);
 
   const [localSavedArticles, setLocalSavedArticles] = useState<NewsArticle[]>(
     () => {
@@ -256,6 +271,26 @@ export default function App() {
   }, [savedArticles, activeCategory, normalizedQuery, getTranslatedArticle]);
 
   useEffect(() => {
+    if (!showSavedOnly || !user || !isEmailVerified || bookmarksLoaded) return;
+    void ensureBookmarksLoaded().catch((err) => {
+      const msg = err instanceof Error ? err.message : '';
+      setBookmarkNotice(
+        isQuotaExceededMessage(msg)
+          ? t.quotaExceededNotice
+          : t.cloudBookmarkErrorNotice
+      );
+    });
+  }, [
+    showSavedOnly,
+    user,
+    isEmailVerified,
+    bookmarksLoaded,
+    ensureBookmarksLoaded,
+    t.quotaExceededNotice,
+    t.cloudBookmarkErrorNotice,
+  ]);
+
+  useEffect(() => {
     if (lang === 'ko' || !showSavedOnly || savedVisibleArticles.length === 0) {
       return;
     }
@@ -275,9 +310,9 @@ export default function App() {
         );
         try {
           if (alreadySaved) {
-            await removeBookmarkFromFirestore(user, target.id);
+            await removeBookmark(target.id);
           } else {
-            await saveBookmarkToFirestore(user, target);
+            await saveBookmark(target);
           }
         } catch (err) {
           const msg = err instanceof Error ? err.message : '';
@@ -306,10 +341,47 @@ export default function App() {
       user,
       isEmailVerified,
       firestoreBookmarks,
+      saveBookmark,
+      removeBookmark,
       t.quotaExceededNotice,
       t.cloudBookmarkErrorNotice,
     ]
   );
+
+  const handleBatchClearVisibleBookmarks = useCallback(async () => {
+    if (savedVisibleArticles.length === 0) return;
+    setBookmarkNotice(null);
+    const targetIds = savedVisibleArticles.map((item) => item.id);
+
+    if (user && isEmailVerified) {
+      setIsClearingBookmarks(true);
+      try {
+        await batchRemoveBookmarks(targetIds);
+        setConfirmClearBookmarks(false);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '';
+        setBookmarkNotice(
+          isQuotaExceededMessage(msg)
+            ? t.quotaExceededNotice
+            : t.cloudBookmarkErrorNotice
+        );
+      } finally {
+        setIsClearingBookmarks(false);
+      }
+      return;
+    }
+
+    const idSet = new Set(targetIds);
+    setLocalSavedArticles((prev) => prev.filter((item) => !idSet.has(item.id)));
+    setConfirmClearBookmarks(false);
+  }, [
+    savedVisibleArticles,
+    user,
+    isEmailVerified,
+    batchRemoveBookmarks,
+    t.quotaExceededNotice,
+    t.cloudBookmarkErrorNotice,
+  ]);
 
   const handleToggleSaveById = (id: string) => {
     const target =
@@ -352,6 +424,31 @@ export default function App() {
     URL.revokeObjectURL(url);
   };
 
+  useEffect(() => {
+    const handlePopState = () => {
+      setStandalonePolicyDoc(parsePolicyRouteFromLocation());
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  const navigateToStandalonePolicy = useCallback((docType: PolicyDocType) => {
+    const nextPath = getPolicyPath(docType);
+    if (window.location.pathname !== nextPath || window.location.search) {
+      window.history.pushState({}, '', nextPath);
+    }
+    setStandalonePolicyDoc(docType);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
+
+  const navigateBackHome = useCallback(() => {
+    if (window.location.pathname !== '/' || window.location.search) {
+      window.history.pushState({}, '', '/');
+    }
+    setStandalonePolicyDoc(null);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
+
   const handleResetAll = () => {
     setActiveCategory('전체');
     setSearchQuery('');
@@ -360,6 +457,16 @@ export default function App() {
 
   const hasActiveFilter =
     activeCategory !== '전체' || normalizedQuery.length > 0 || showSavedOnly;
+
+  if (standalonePolicyDoc) {
+    return (
+      <PolicyStandalonePage
+        docType={standalonePolicyDoc}
+        onChangeDoc={navigateToStandalonePolicy}
+        onBackHome={navigateBackHome}
+      />
+    );
+  }
 
   return (
     <div className="flex min-h-screen flex-col bg-[#F8F9FA] text-neutral-900">
@@ -546,13 +653,99 @@ export default function App() {
         </div>
 
         {showSavedOnly ? (
-          savedVisibleArticles.length > 0 ? (
-            <NewsChartList
-              articles={savedVisibleArticles}
-              savedIds={savedIds}
-              onToggleSave={handleToggleSaveById}
-              onSelectArticle={setSelectedArticle}
-            />
+          user && isEmailVerified && isLoadingBookmarks && !bookmarksLoaded ? (
+            <div className="flex flex-col items-center justify-center rounded-2xl border border-neutral-200 bg-white px-6 py-16 text-center">
+              <RefreshCw
+                className="mb-3 h-7 w-7 animate-spin text-[#1A73E8]"
+                aria-hidden="true"
+              />
+              <p className="text-sm font-medium text-neutral-600">
+                {lang === 'ko'
+                  ? '스크랩 목록을 불러오는 중입니다...'
+                  : 'Loading saved articles...'}
+              </p>
+            </div>
+          ) : savedVisibleArticles.length > 0 ? (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-neutral-200 bg-white px-4 py-2.5 text-xs text-neutral-600">
+                <span className="tabular-nums">
+                  {lang === 'ko'
+                    ? `표시 중 ${savedVisibleArticles.length}건 (전체 ${
+                        user && isEmailVerified
+                          ? bookmarkCount
+                          : localSavedArticles.length
+                      }건)`
+                    : `Showing ${savedVisibleArticles.length} of ${
+                        user && isEmailVerified
+                          ? bookmarkCount
+                          : localSavedArticles.length
+                      }`}
+                </span>
+                {confirmClearBookmarks ? (
+                  <div className="flex items-center gap-2">
+                    <span className="font-medium text-[#C5221F]">
+                      {lang === 'ko'
+                        ? `현재 ${savedVisibleArticles.length}건을 삭제할까요?`
+                        : `Delete ${savedVisibleArticles.length} visible items?`}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={isClearingBookmarks}
+                      onClick={() => void handleBatchClearVisibleBookmarks()}
+                      className="rounded-md bg-[#C5221F] px-2.5 py-1 font-semibold text-white hover:bg-[#A51D1A] disabled:opacity-50"
+                    >
+                      {lang === 'ko' ? '일괄 삭제' : 'Confirm'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isClearingBookmarks}
+                      onClick={() => setConfirmClearBookmarks(false)}
+                      className="rounded-md border border-neutral-200 px-2.5 py-1 font-medium text-neutral-600 hover:bg-neutral-50"
+                    >
+                      {lang === 'ko' ? '취소' : 'Cancel'}
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClearBookmarks(true)}
+                    className="font-medium text-neutral-500 hover:text-[#C5221F]"
+                  >
+                    {lang === 'ko' ? '표시된 스크랩 비우기' : 'Clear visible'}
+                  </button>
+                )}
+              </div>
+
+              <NewsChartList
+                articles={savedVisibleArticles}
+                savedIds={savedIds}
+                onToggleSave={handleToggleSaveById}
+                onSelectArticle={setSelectedArticle}
+              />
+
+              {user && isEmailVerified && hasMoreBookmarks && (
+                <div className="flex justify-center pt-2">
+                  <button
+                    type="button"
+                    disabled={isLoadingBookmarks}
+                    onClick={() => void loadMoreBookmarks()}
+                    className="inline-flex min-h-[40px] items-center gap-2 rounded-lg border border-neutral-200 bg-white px-5 py-2 text-xs font-semibold text-neutral-700 transition-colors hover:border-[#1A73E8] hover:text-[#1A73E8] disabled:opacity-50"
+                  >
+                    {isLoadingBookmarks && (
+                      <RefreshCw
+                        className="h-3.5 w-3.5 animate-spin"
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span>
+                      {lang === 'ko'
+                        ? '저장한 스크랩 더 보기'
+                        : 'Load more bookmarks'}
+                    </span>
+                  </button>
+                </div>
+              )}
+            </div>
           ) : (
             <div className="flex flex-col items-center justify-center rounded-2xl border border-neutral-200 bg-white px-6 py-16 text-center">
               <SearchX
@@ -678,168 +871,207 @@ export default function App() {
               <span aria-hidden="true" className="text-neutral-300">
                 |
               </span>
-              <button
-                type="button"
-                onClick={() => setActivePolicyDoc('about')}
+              <a
+                href="/about"
+                onClick={(e) => {
+                  if (!e.metaKey && !e.ctrlKey && !e.shiftKey) {
+                    e.preventDefault();
+                    setActivePolicyDoc('about');
+                  }
+                }}
                 className="whitespace-nowrap hover:text-neutral-900 hover:underline focus-visible:outline-2 focus-visible:outline-[#1A73E8]"
               >
                 {t.footerAbout}
-              </button>
-              <button
-                type="button"
-                onClick={() => setActivePolicyDoc('terms')}
+              </a>
+              <a
+                href="/terms"
+                onClick={(e) => {
+                  if (!e.metaKey && !e.ctrlKey && !e.shiftKey) {
+                    e.preventDefault();
+                    setActivePolicyDoc('terms');
+                  }
+                }}
                 className="whitespace-nowrap hover:text-neutral-900 hover:underline focus-visible:outline-2 focus-visible:outline-[#1A73E8]"
               >
                 {t.footerTerms}
-              </button>
-              <button
-                type="button"
-                onClick={() => setActivePolicyDoc('refund')}
+              </a>
+              <a
+                href="/refund"
+                onClick={(e) => {
+                  if (!e.metaKey && !e.ctrlKey && !e.shiftKey) {
+                    e.preventDefault();
+                    setActivePolicyDoc('refund');
+                  }
+                }}
                 className="whitespace-nowrap font-semibold text-[#1A73E8] hover:underline focus-visible:outline-2 focus-visible:outline-[#1A73E8]"
               >
                 {lang === 'ko' ? '환불 규정' : 'Refund Policy'}
-              </button>
-              <button
-                type="button"
-                onClick={() => setActivePolicyDoc('privacy')}
+              </a>
+              <a
+                href="/privacy"
+                onClick={(e) => {
+                  if (!e.metaKey && !e.ctrlKey && !e.shiftKey) {
+                    e.preventDefault();
+                    setActivePolicyDoc('privacy');
+                  }
+                }}
                 className="whitespace-nowrap font-semibold text-neutral-700 hover:text-neutral-900 hover:underline focus-visible:outline-2 focus-visible:outline-[#1A73E8]"
               >
                 {t.footerPrivacy}
-              </button>
-              <button
-                type="button"
-                onClick={() => setActivePolicyDoc('ip')}
+              </a>
+              <a
+                href="/ip"
+                onClick={(e) => {
+                  if (!e.metaKey && !e.ctrlKey && !e.shiftKey) {
+                    e.preventDefault();
+                    setActivePolicyDoc('ip');
+                  }
+                }}
                 className="whitespace-nowrap font-semibold text-neutral-700 hover:text-[#1A73E8] hover:underline focus-visible:outline-2 focus-visible:outline-[#1A73E8]"
               >
                 {lang === 'ko' ? '지적재산권 보호정책' : 'IP Protection'}
-              </button>
-              <button
-                type="button"
-                onClick={() => setActivePolicyDoc('partner')}
+              </a>
+              <a
+                href="/partner"
+                onClick={(e) => {
+                  if (!e.metaKey && !e.ctrlKey && !e.shiftKey) {
+                    e.preventDefault();
+                    setActivePolicyDoc('partner');
+                  }
+                }}
                 className="whitespace-nowrap hover:text-neutral-900 hover:underline focus-visible:outline-2 focus-visible:outline-[#1A73E8]"
               >
                 {t.footerPartner}
-              </button>
+              </a>
             </div>
           </div>
 
           <div className="mt-5 border-t border-neutral-100 pt-4 text-[11px] leading-relaxed text-neutral-400">
-            <dl className="flex flex-wrap items-center gap-x-3 gap-y-1">
-              <div className="flex items-center gap-1">
-                <dt className="text-neutral-500">{t.bizCompanyLabel}</dt>
-                <dd>
+            <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-start">
+              <div className="min-w-0 flex-1">
+                <dl className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <div className="flex items-center gap-1">
+                    <dt className="text-neutral-500">{t.bizCompanyLabel}</dt>
+                    <dd>
+                      {lang === 'ko'
+                        ? BUSINESS_INFO.companyName
+                        : BUSINESS_INFO.companyName === 'H뉴스차트'
+                          ? `H${t.brandSuffix}`
+                          : BUSINESS_INFO.companyName}
+                    </dd>
+                  </div>
+                  <span aria-hidden="true">·</span>
+                  <div className="flex items-center gap-1">
+                    <dt className="text-neutral-500">{t.bizCeoLabel}</dt>
+                    <dd>{localizeBusinessField(BUSINESS_INFO.ceo, 'ceo', t)}</dd>
+                  </div>
+                  <span aria-hidden="true">·</span>
+                  <div className="flex items-center gap-1 tabular-nums">
+                    <dt className="text-neutral-500">{t.bizRegNoLabel}</dt>
+                    <dd>
+                      {localizeBusinessField(
+                        BUSINESS_INFO.registrationNumber,
+                        'regNo',
+                        t
+                      )}
+                    </dd>
+                  </div>
+                  <span aria-hidden="true">·</span>
+                  <div className="flex items-center gap-1 tabular-nums">
+                    <dt className="text-neutral-500">
+                      <button
+                        type="button"
+                        onClick={() => setShowEcommerceGuide(true)}
+                        aria-haspopup="dialog"
+                        className="cursor-pointer font-medium text-neutral-600 underline decoration-neutral-300 underline-offset-2 transition-colors hover:text-[#1A73E8] hover:decoration-[#1A73E8] focus-visible:outline-2 focus-visible:outline-[#1A73E8]"
+                      >
+                        {t.bizEcomNoLabel}
+                      </button>
+                    </dt>
+                    <dd>
+                      {localizeBusinessField(
+                        BUSINESS_INFO.ecommerceNumber,
+                        'ecomNo',
+                        t
+                      )}
+                    </dd>
+                  </div>
+                </dl>
+                <dl className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <div className="flex items-center gap-1">
+                    <dt className="text-neutral-500">{t.bizAddressLabel}</dt>
+                    <dd>
+                      {localizeBusinessField(BUSINESS_INFO.address, 'address', t)}
+                    </dd>
+                  </div>
+                  <span aria-hidden="true">·</span>
+                  <div className="flex items-center gap-1">
+                    <dt className="text-neutral-500">{t.bizEmailLabel}</dt>
+                    <dd>
+                      <a
+                        href={`mailto:${BUSINESS_INFO.supportEmail}`}
+                        className="hover:text-neutral-700 hover:underline"
+                      >
+                        {BUSINESS_INFO.supportEmail}
+                      </a>
+                    </dd>
+                  </div>
+                  <span aria-hidden="true">·</span>
+                  <div className="flex items-center gap-1 tabular-nums">
+                    <dt className="text-neutral-500">{t.bizPhoneLabel}</dt>
+                    <dd>
+                      <a
+                        href={`tel:${BUSINESS_INFO.supportPhone.replace(/[^0-9+]/g, '')}`}
+                        className="hover:text-neutral-700 hover:underline"
+                      >
+                        {BUSINESS_INFO.supportPhone}
+                      </a>
+                    </dd>
+                  </div>
+                  <span aria-hidden="true">·</span>
+                  <div className="flex items-center gap-1">
+                    <dt className="text-neutral-500">{t.bizDomainLabel}</dt>
+                    <dd>
+                      <a
+                        href={BUSINESS_INFO.siteUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="hover:text-neutral-700 hover:underline"
+                      >
+                        {BUSINESS_INFO.siteUrl}
+                      </a>
+                    </dd>
+                  </div>
+                </dl>
+                <p className="mt-2 text-neutral-500">
+                  {lang === 'ko'
+                    ? `저작권 보호 안내: 본 서비스는 타 언론사 기사·사진을 게시·배포하지 않으며, 분야별 실시간 AI 자체 브리핑(100자 이내)·전체 57개 언론사 분야별 공식 도메인 링크 및 자체 제작 업로드 스페이스만 제공합니다. 권리침해·게시중단(저작권법 제103조) 요청: ${BUSINESS_INFO.supportEmail} (`
+                    : `Copyright Notice: HNewsChart does not publish third-party news articles or photos and provides original real-time AI briefings (within 100 chars), all 57 official publisher domain links by sector, and self-authored upload space only. Takedown requests: ${BUSINESS_INFO.supportEmail} (`}
+                  <button
+                    type="button"
+                    onClick={() => setActivePolicyDoc('ip')}
+                    className="font-semibold text-neutral-700 underline underline-offset-2 hover:text-[#1A73E8]"
+                  >
+                    {lang === 'ko' ? '지적재산권 보호정책 보기' : 'View IP Protection Policy'}
+                  </button>
+                  )
+                </p>
+                <p className="mt-1.5 text-neutral-400 tabular-nums">
+                  © 2026{' '}
                   {lang === 'ko'
                     ? BUSINESS_INFO.companyName
                     : BUSINESS_INFO.companyName === 'H뉴스차트'
                       ? `H${t.brandSuffix}`
                       : BUSINESS_INFO.companyName}
-                </dd>
+                  . All rights reserved. · {t.sinceLabel}
+                </p>
               </div>
-              <span aria-hidden="true">·</span>
-              <div className="flex items-center gap-1">
-                <dt className="text-neutral-500">{t.bizCeoLabel}</dt>
-                <dd>{localizeBusinessField(BUSINESS_INFO.ceo, 'ceo', t)}</dd>
+
+              {/* IBK 기업은행 구매안전서비스(안심이체) 인증마크 */}
+              <div className="shrink-0 self-start pt-0.5 lg:self-center">
+                <IbkEscrowBadge />
               </div>
-              <span aria-hidden="true">·</span>
-              <div className="flex items-center gap-1 tabular-nums">
-                <dt className="text-neutral-500">{t.bizRegNoLabel}</dt>
-                <dd>
-                  {localizeBusinessField(
-                    BUSINESS_INFO.registrationNumber,
-                    'regNo',
-                    t
-                  )}
-                </dd>
-              </div>
-              <span aria-hidden="true">·</span>
-              <div className="flex items-center gap-1 tabular-nums">
-                <dt className="text-neutral-500">
-                  <button
-                    type="button"
-                    onClick={() => setShowEcommerceGuide(true)}
-                    aria-haspopup="dialog"
-                    className="cursor-pointer font-medium text-neutral-600 underline decoration-neutral-300 underline-offset-2 transition-colors hover:text-[#1A73E8] hover:decoration-[#1A73E8] focus-visible:outline-2 focus-visible:outline-[#1A73E8]"
-                  >
-                    {t.bizEcomNoLabel}
-                  </button>
-                </dt>
-                <dd>
-                  {localizeBusinessField(
-                    BUSINESS_INFO.ecommerceNumber,
-                    'ecomNo',
-                    t
-                  )}
-                </dd>
-              </div>
-            </dl>
-            <dl className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
-              <div className="flex items-center gap-1">
-                <dt className="text-neutral-500">{t.bizAddressLabel}</dt>
-                <dd>
-                  {localizeBusinessField(BUSINESS_INFO.address, 'address', t)}
-                </dd>
-              </div>
-              <span aria-hidden="true">·</span>
-              <div className="flex items-center gap-1">
-                <dt className="text-neutral-500">{t.bizEmailLabel}</dt>
-                <dd>
-                  <a
-                    href={`mailto:${BUSINESS_INFO.supportEmail}`}
-                    className="hover:text-neutral-700 hover:underline"
-                  >
-                    {BUSINESS_INFO.supportEmail}
-                  </a>
-                </dd>
-              </div>
-              <span aria-hidden="true">·</span>
-              <div className="flex items-center gap-1 tabular-nums">
-                <dt className="text-neutral-500">{t.bizPhoneLabel}</dt>
-                <dd>
-                  <a
-                    href={`tel:${BUSINESS_INFO.supportPhone.replace(/[^0-9+]/g, '')}`}
-                    className="hover:text-neutral-700 hover:underline"
-                  >
-                    {BUSINESS_INFO.supportPhone}
-                  </a>
-                </dd>
-              </div>
-              <span aria-hidden="true">·</span>
-              <div className="flex items-center gap-1">
-                <dt className="text-neutral-500">{t.bizDomainLabel}</dt>
-                <dd>
-                  <a
-                    href={BUSINESS_INFO.siteUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="hover:text-neutral-700 hover:underline"
-                  >
-                    {BUSINESS_INFO.siteUrl}
-                  </a>
-                </dd>
-              </div>
-            </dl>
-            <p className="mt-2 text-neutral-500">
-              {lang === 'ko'
-                ? `저작권 보호 안내: 본 서비스는 타 언론사 기사·사진을 게시·배포하지 않으며, 분야별 실시간 AI 자체 브리핑(100자 이내)·전체 57개 언론사 분야별 공식 도메인 링크 및 자체 제작 업로드 스페이스만 제공합니다. 권리침해·게시중단(저작권법 제103조) 요청: ${BUSINESS_INFO.supportEmail} (`
-                : `Copyright Notice: HNewsChart does not publish third-party news articles or photos and provides original real-time AI briefings (within 100 chars), all 57 official publisher domain links by sector, and self-authored upload space only. Takedown requests: ${BUSINESS_INFO.supportEmail} (`}
-              <button
-                type="button"
-                onClick={() => setActivePolicyDoc('ip')}
-                className="font-semibold text-neutral-700 underline underline-offset-2 hover:text-[#1A73E8]"
-              >
-                {lang === 'ko' ? '지적재산권 보호정책 보기' : 'View IP Protection Policy'}
-              </button>
-              )
-            </p>
-            <p className="mt-1.5 text-neutral-400 tabular-nums">
-              © 2026{' '}
-              {lang === 'ko'
-                ? BUSINESS_INFO.companyName
-                : BUSINESS_INFO.companyName === 'H뉴스차트'
-                  ? `H${t.brandSuffix}`
-                  : BUSINESS_INFO.companyName}
-              . All rights reserved. · {t.sinceLabel}
-            </p>
+            </div>
           </div>
         </div>
       </footer>
@@ -865,6 +1097,7 @@ export default function App() {
         docType={activePolicyDoc}
         onClose={() => setActivePolicyDoc(null)}
         onChangeDoc={setActivePolicyDoc}
+        onOpenStandalone={navigateToStandalonePolicy}
       />
 
       <AdminSubscribersModal
@@ -884,7 +1117,9 @@ export default function App() {
       <MembershipModal
         isOpen={showMembershipModal}
         onClose={() => setShowMembershipModal(false)}
-        savedCount={savedArticles.length}
+        savedCount={
+          user && isEmailVerified ? bookmarkCount : localSavedArticles.length
+        }
         showSavedOnly={showSavedOnly}
         onToggleSavedOnly={() => {
           setShowSavedOnly((prev) => !prev);

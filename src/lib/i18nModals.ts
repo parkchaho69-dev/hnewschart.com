@@ -53,6 +53,9 @@ export interface MembershipModalMessages {
   openInNewTab: string;
   adminGrantHint: string;
   feeClarificationNote: string;
+  invoicesSectionTitle: string;
+  viewInvoiceButton: string;
+  viewTossReceiptButton: string;
 }
 
 export interface EcommerceModalMessages {
@@ -116,11 +119,11 @@ const EN_POLICY: PolicyModalMessages = {
         },
         {
           heading: 'Article 2 (Copyright Protection & Link-Only Principle)',
-          body: 'HNewsChart provides headlines, publisher attribution, and direct links to external publisher pages without reproducing or distributing third-party press photos or article body text. All article copyrights belong solely to their original publishers. The Pro Membership fee (₩4,900 / 30 days, VAT incl.) is a software utility fee for ad-free reading, cloud keyword watchlist (up to 10), and link-only .txt bookmark export—not the sale of third-party news content.',
+          body: 'HNewsChart provides headlines, publisher attribution, and direct links to external publisher pages without reproducing or distributing third-party press photos or article body text. All article copyrights belong solely to their original publishers. The Pro Membership fee ($10 / 30 days, VAT incl., settled in KRW at live FX rate for Toss Payments) is a software utility fee for ad-free reading, cloud keyword watchlist (up to 10), and link-only .txt bookmark export—not the sale of third-party news content.',
         },
         {
           heading: 'Article 3 (Pro Membership Payment)',
-          body: 'Core news browsing is free. HNewsChart Pro Membership is offered as a 30-day pass (₩4,900, VAT incl.) via Toss Payments (Korean cards & easy pay, one-time 30-day pass with no auto-renewal) and activates immediately upon payment approval.',
+          body: 'Core news browsing is free. HNewsChart Pro Membership is offered as a 30-day pass ($10, VAT incl., KRW FX-adjusted at checkout) via Toss Payments (Korean cards & easy pay, one-time 30-day pass with no auto-renewal) and activates immediately upon payment approval.',
         },
         {
           heading: 'Article 4 (Withdrawal, Refunds & Service Outage)',
@@ -134,11 +137,11 @@ const EN_POLICY: PolicyModalMessages = {
     },
     refund: {
       title: 'Refund & Cancellation Policy',
-      subtitle: 'HNewsChart Pro Membership (₩4,900 / 30 Days, VAT incl.)',
+      subtitle: 'HNewsChart Pro Membership ($10 / 30 Days, VAT incl.)',
       sections: [
         {
           heading: '1. Product & Access Period',
-          body: 'HNewsChart Pro Membership costs ₩4,900 (VAT included) for 30 days from payment approval. Domestic Toss Payments checkout is a one-time 30-day pass with no automatic renewal.',
+          body: 'HNewsChart Pro Membership costs $10 (VAT included; settled in KRW at checkout FX rate via Toss Payments) for 30 days from payment approval. Domestic Toss Payments checkout is a one-time 30-day pass with no automatic renewal.',
         },
         {
           heading: '2. Full Refund (Within 7 Days, Unused)',
@@ -146,7 +149,7 @@ const EN_POLICY: PolicyModalMessages = {
         },
         {
           heading: '3. Partial Refund After Use',
-          body: 'If you cancel after using Pro features, refunds are prorated for remaining days: Paid amount (₩4,900) minus (₩163 × days elapsed), rounded in the customer’s favor. Free promotional or admin-granted periods are excluded.',
+          body: 'If you cancel after using Pro features, refunds are prorated for remaining days: Actual paid amount ($10 equivalent) minus (paid amount ÷ 30 × days elapsed, ~$0.33/day), rounded in the customer’s favor. Free promotional or admin-granted periods are excluded.',
         },
         {
           heading: '4. How to Request & Processing Time',
@@ -266,11 +269,11 @@ export const POLICY_MODAL_MESSAGES: Record<
           },
           {
             heading: '제2조 (지식재산권 보호 및 원문 연결 원칙)',
-            body: '서비스는 외부 언론사의 공개 RSS 피드에서 기사 제목·언론사 출처·원문 URL(단순 링크)만 안내하며, 타인의 창작물(보도사진·기사 본문·발췌문 등)을 무단 복제·게시·배포하지 않습니다. 모든 기사의 저작권은 각 원문 언론사에 귀속됩니다. Pro 멤버십 이용료(4,900원/30일, VAT 포함)는 타 언론사 콘텐츠 판매 대가가 아니라 광고 제거, 맞춤 키워드 워치리스트(최대 10개 클라우드 저장), 제목·원문 링크 전용 .txt 목록 내보내기 등 소프트웨어 편의 기능 이용료입니다.',
+            body: '서비스는 외부 언론사의 공개 RSS 피드에서 기사 제목·언론사 출처·원문 URL(단순 링크)만 안내하며, 타인의 창작물(보도사진·기사 본문·발췌문 등)을 무단 복제·게시·배포하지 않습니다. 모든 기사의 저작권은 각 원문 언론사에 귀속됩니다. Pro 멤버십 이용료($10/30일 · 원화 결제 시 환율 기준 정산, VAT 포함)는 타 언론사 콘텐츠 판매 대가가 아니라 광고 제거, 맞춤 키워드 워치리스트(최대 10개 클라우드 저장), 제목·원문 링크 전용 .txt 목록 내보내기 등 소프트웨어 편의 기능 이용료입니다.',
           },
           {
             heading: '제3조 (유료 멤버십 결제 및 제공 시점)',
-            body: '기본 TOP 21 뉴스 탐색은 무료입니다. H뉴스차트 Pro 멤버십(30일 이용권 · 4,900원 VAT 포함)은 국내 토스페이먼츠 카드·간편결제를 통한 30일 단건 결제 방식(만료 시 자동 연장 결제 없음)으로 제공되며, 결제 승인 완료 즉시 회원 계정에 Pro 권한이 활성화됩니다.',
+            body: '기본 TOP 21 뉴스 탐색은 무료입니다. H뉴스차트 Pro 멤버십(30일 이용권 · $10 · 원화 결제 시 결제 시점 환율 기준 정산, VAT 포함)은 국내 토스페이먼츠 카드·간편결제를 통한 30일 단건 결제 방식(만료 시 자동 연장 결제 없음)으로 제공되며, 결제 승인 완료 즉시 회원 계정에 Pro 권한이 활성화됩니다.',
           },
           {
             heading: '제4조 (청약철회·환불 및 서비스 장애 보상)',
@@ -284,11 +287,11 @@ export const POLICY_MODAL_MESSAGES: Record<
       },
       refund: {
         title: '유료 멤버십 청약철회 및 환불 규정',
-        subtitle: 'H뉴스차트 Pro 멤버십 (30일 이용권 · 4,900원 VAT 포함)',
+        subtitle: 'H뉴스차트 Pro 멤버십 (30일 이용권 · $10 · VAT 포함)',
         sections: [
           {
             heading: '제1조 (상품 정보 및 결제 방식)',
-            body: '상품명: H뉴스차트 Pro 멤버십 (30일 이용권) / 판매가격: 4,900원(VAT 포함) / 이용기간: 결제 승인 즉시 30일간 제공. 국내 토스페이먼츠 결제는 30일 단건 결제 방식이며 만료 후 자동 재결제되지 않습니다.',
+            body: '상품명: H뉴스차트 Pro 멤버십 (30일 이용권) / 판매가격: $10(원화 결제 시 결제 시점 환율 기준 원화 정산 · VAT 포함) / 이용기간: 결제 승인 즉시 30일간 제공. 국내 토스페이먼츠 결제는 30일 단건 결제 방식이며 만료 후 자동 재결제되지 않습니다.',
           },
           {
             heading: '제2조 (7일 이내 전액 환불 기준)',
@@ -296,7 +299,7 @@ export const POLICY_MODAL_MESSAGES: Record<
           },
           {
             heading: '제3조 (이용 개시 후 중도 해지 및 부분 환불)',
-            body: '유료 기능 이용을 개시한 뒤 중도 해지 및 환불을 요청하는 경우, 실제 결제금액(4,900원)에서 경과 일수 이용료(1일 163원 × 경과 일수, 10원 미만 고객 유리 절사)를 공제한 잔여 금액을 환불합니다. 단, 프로모션 또는 관리자 무상 부여 기간은 환불 대상에서 제외됩니다.',
+            body: '유료 기능 이용을 개시한 뒤 중도 해지 및 환불을 요청하는 경우, 실제 결제금액($10 상당 원화 결제액)에서 경과 일수 이용료(실제 결제금액 ÷ 30일 × 경과 일수, $0.33/일 상당 · 10원 미만 고객 유리 절사)를 공제한 잔여 금액을 환불합니다. 단, 프로모션 또는 관리자 무상 부여 기간은 환불 대상에서 제외됩니다.',
           },
           {
             heading: '제4조 (환불 신청 방법 및 처리 기한)',
@@ -417,13 +420,13 @@ export const POLICY_MODAL_MESSAGES: Record<
           },
           {
             heading: '第3条（有料メンバーシップおよび返金）',
-            body: '基本閲覧は無料です。広告非表示やウォッチリスト機能を含むProプラン（4,900ウォン/30日・単発決済）は未使用時7日以内に全額返金可能です。',
+            body: '基本閲覧は無料です。広告非表示やウォッチリスト機能を含むProプラン（$10/30日・単発決済）は未使用時7日以内に全額返金可能です。',
           },
         ],
       },
       refund: {
         title: '返金・キャンセル規定',
-        subtitle: 'Hニュースチャート Pro メンバーシップ (4,900ウォン / 30日)',
+        subtitle: 'Hニュースチャート Pro メンバーシップ ($10 / 30日)',
         sections: EN_POLICY.docs.refund.sections,
       },
       privacy: {
@@ -508,13 +511,13 @@ export const POLICY_MODAL_MESSAGES: Record<
           },
           {
             heading: '第三条（Pro 会员与退款）',
-            body: '基础阅读免费。包含免广告和关键词监控的 Pro 会员以 30 天单次计费（4,900韩元含税），未使用功能可在付款后 7 日内全额退款。',
+            body: '基础阅读免费。包含免广告和关键词监控的 Pro 会员以 30 天单次计费（$10 含税），未使用功能可在付款后 7 日内全额退款。',
           },
         ],
       },
       refund: {
         title: '退款与取消政策',
-        subtitle: 'H新闻榜 Pro 会员 (4,900韩元 / 30天)',
+        subtitle: 'H新闻榜 Pro 会员 ($10 / 30天)',
         sections: EN_POLICY.docs.refund.sections,
       },
       privacy: {
@@ -930,7 +933,7 @@ const EN_MEMBERSHIP: MembershipModalMessages = {
   basicFooterCurrent: 'Current active plan',
   basicFooterDefault: 'Included free tier',
   proTag: 'PRO · MEMBERSHIP',
-  proPrice: '₩4,900',
+  proPrice: '$10',
   proUnit: '/ 30 days (VAT incl.)',
   proDesc: 'Read distraction-free without ads, track keywords, and export briefings.',
   proFeatures: [
@@ -942,9 +945,9 @@ const EN_MEMBERSHIP: MembershipModalMessages = {
   signInToStart: 'Sign in with Google to start Pro',
   connectingGoogle: 'Connecting Google...',
   proAlreadyActive: 'Pro Active',
-  payTossIdle: 'Pay with Korean Card / Easy Pay (₩4,900)',
+  payTossIdle: 'Pay with Korean Card / Easy Pay · $10',
   payTossBusy: 'Preparing Toss Payments...',
-  payStripeIdle: 'International Card Subscription (Stripe)',
+  payStripeIdle: 'International Card Subscription (Stripe · $10/mo)',
   payStripeBusy: 'Creating Stripe session...',
   checkoutReadyTitle: 'Secure checkout page is ready.',
   portalReadyTitle: 'Billing portal is ready.',
@@ -954,7 +957,10 @@ const EN_MEMBERSHIP: MembershipModalMessages = {
   openInNewTab: 'Open in a new tab to run checkout',
   adminGrantHint: 'Grant or test Pro status in Admin Panel →',
   feeClarificationNote:
-    'The Pro membership fee (₩4,900/mo) is a service charge for AI summaries, keyword filtering, ad-free reading, and market tools—not the sale of third-party news articles.',
+    'The Pro membership fee ($10/30d) is a service charge for AI summaries, keyword filtering, ad-free reading, and market tools—not the sale of third-party news articles.',
+  invoicesSectionTitle: 'My Invoices & Receipts',
+  viewInvoiceButton: 'View Invoice',
+  viewTossReceiptButton: 'Sales Receipt',
 };
 
 export const MEMBERSHIP_MODAL_MESSAGES: Record<
@@ -987,7 +993,7 @@ export const MEMBERSHIP_MODAL_MESSAGES: Record<
     basicFooterCurrent: '현재 기본 이용 플랜',
     basicFooterDefault: '기본 제공 플랜',
     proTag: 'PRO · 유료 멤버십',
-    proPrice: '4,900원',
+    proPrice: '$10',
     proUnit: '/ 30일 (VAT 포함)',
     proDesc:
       '광고 없이 기사를 읽고, 맞춤 관심 키워드 모니터링과 스크랩 브리핑 내보내기를 활용하세요.',
@@ -995,14 +1001,14 @@ export const MEMBERSHIP_MODAL_MESSAGES: Record<
       '화면 내 디스플레이 광고 완전 제거',
       '맞춤 키워드 워치리스트 (최대 10개 클라우드 저장)',
       '스크랩 기사 텍스트 브리핑(.txt) 일괄 내보내기',
-      '국내 카드 · 간편결제 (토스페이먼츠 지원)',
+      '국내 카드 · 간편결제 (토스페이먼츠 환율 연동 원화 결제)',
     ],
     signInToStart: '이메일 · Google 로그인 후 Pro 시작하기',
     connectingGoogle: '로그인 중...',
     proAlreadyActive: 'Pro 멤버십 적용됨',
-    payTossIdle: '국내 카드 · 간편결제 (4,900원)',
+    payTossIdle: '국내 카드 · 간편결제 · $10',
     payTossBusy: '토스페이먼츠 결제창 준비 중...',
-    payStripeIdle: '해외 카드 정기구독 (Stripe)',
+    payStripeIdle: '해외 카드 정기구독 (Stripe · $10/월)',
     payStripeBusy: '해외 결제 세션 생성 중...',
     checkoutReadyTitle: '안전 결제 페이지가 준비되었습니다.',
     portalReadyTitle: '구독 관리 포털이 준비되었습니다.',
@@ -1013,7 +1019,10 @@ export const MEMBERSHIP_MODAL_MESSAGES: Record<
     openInNewTab: '새 탭에서 열어 결제 창 실행하기',
     adminGrantHint: '관리자 패널(유료 멤버십 탭)에서 Pro 권한 직접 테스트·부여하기 →',
     feeClarificationNote:
-      '유료 멤버십(월 4,900원)의 대가는 타 언론사 기사 자체를 판매하는 것이 아니라 AI 요약 · 키워드 필터링 · 광고 제거 · 증시 연동 편의 기능에 대한 서비스 이용료입니다.',
+      '유료 멤버십(30일 $10 · 원화 결제 시 환율 기준 정산)의 대가는 타 언론사 기사 자체를 판매하는 것이 아니라 AI 요약 · 키워드 필터링 · 광고 제거 · 증시 연동 편의 기능에 대한 서비스 이용료입니다.',
+    invoicesSectionTitle: '내 인보이스 · 결제 영수증',
+    viewInvoiceButton: '인보이스 보기',
+    viewTossReceiptButton: '매출전표',
   },
   en: EN_MEMBERSHIP,
   ja: {
@@ -1042,7 +1051,7 @@ export const MEMBERSHIP_MODAL_MESSAGES: Record<
     basicFooterCurrent: '現在の基本プラン',
     basicFooterDefault: '基本プラン',
     proTag: 'PRO · 有料メンバーシップ',
-    proPrice: '4,900ウォン',
+    proPrice: '$10',
     proUnit: '/ 30日 (税込)',
     proDesc: '広告なしで快適に読み、関心キーワードの監視や保存記事の出力を利用できます。',
     proFeatures: [
@@ -1054,9 +1063,9 @@ export const MEMBERSHIP_MODAL_MESSAGES: Record<
     signInToStart: 'GoogleログインしてProを開始',
     connectingGoogle: 'Google接続中...',
     proAlreadyActive: 'Pro適用済み',
-    payTossIdle: 'カード・簡単決済 (4,900ウォン)',
+    payTossIdle: 'カード・簡単決済 · $10',
     payTossBusy: '決済画面を準備中...',
-    payStripeIdle: '海外カード定期購読 (Stripe)',
+    payStripeIdle: '海外カード定期購読 (Stripe · $10/月)',
     payStripeBusy: '決済セッション作成中...',
     checkoutReadyTitle: '決済ページの準備が完了しました。',
     portalReadyTitle: '購読管理ポータルの準備が完了しました。',
@@ -1066,7 +1075,7 @@ export const MEMBERSHIP_MODAL_MESSAGES: Record<
     openInNewTab: '新しいタブで決済を実行する',
     adminGrantHint: '管理者パネルからPro権限を直接テスト・付与する →',
     feeClarificationNote:
-      '有料メンバーシップ（月額4,900ウォン）の対価は他社ニュース記事自体の販売ではなく、AI要約・キーワード絞り込み・広告非表示・株価連携機能のサービス利用料です。',
+      '有料メンバーシップ（30日 $10）の対価は他社ニュース記事自体の販売ではなく、AI要約・キーワード絞り込み・広告非表示・株価連携機能のサービス利用料です。',
   },
   zh: {
     ...EN_MEMBERSHIP,
@@ -1094,7 +1103,7 @@ export const MEMBERSHIP_MODAL_MESSAGES: Record<
     basicFooterCurrent: '当前使用方案',
     basicFooterDefault: '基础免费方案',
     proTag: 'PRO · 付费会员',
-    proPrice: '4,900韩元',
+    proPrice: '$10',
     proUnit: '/ 30天（含税）',
     proDesc: '畅享无广告阅读，使用实时关键词监控与收藏简报批量导出。',
     proFeatures: [
@@ -1106,9 +1115,9 @@ export const MEMBERSHIP_MODAL_MESSAGES: Record<
     signInToStart: '登录 Google 后开通 Pro',
     connectingGoogle: '正在连接 Google...',
     proAlreadyActive: 'Pro 会员已生效',
-    payTossIdle: '韩国银行卡 · 快捷支付 (4,900韩元)',
+    payTossIdle: '韩国银行卡 · 快捷支付 · $10',
     payTossBusy: '正在准备支付页面...',
-    payStripeIdle: '国际信用卡订阅 (Stripe)',
+    payStripeIdle: '国际信用卡订阅 (Stripe · $10/月)',
     payStripeBusy: '正在创建支付会话...',
     checkoutReadyTitle: '安全支付页面已就绪。',
     portalReadyTitle: '订阅管理页面已就绪。',
@@ -1118,7 +1127,7 @@ export const MEMBERSHIP_MODAL_MESSAGES: Record<
     openInNewTab: '在新标签页中打开支付',
     adminGrantHint: '前往管理面板测试或授予 Pro 权限 →',
     feeClarificationNote:
-      '付费会员（每月4,900韩元）的费用并非出售第三方新闻文章本身，而是用于 AI 摘要、关键词过滤、免广告及行情联动等便捷功能的服务使用费。',
+      '付费会员（30天 $10）的费用并非出售第三方新闻文章本身，而是用于 AI 摘要、关键词过滤、免广告及行情联动等便捷功能的服务使用费。',
   },
   es: {
     ...EN_MEMBERSHIP,
@@ -1146,7 +1155,7 @@ export const MEMBERSHIP_MODAL_MESSAGES: Record<
     basicFooterCurrent: 'Plan actual',
     basicFooterDefault: 'Plan básico',
     proTag: 'PRO · MEMBRESÍA',
-    proPrice: '₩4.900',
+    proPrice: '$10',
     proUnit: '/ 30 días',
     proDesc: 'Lee sin distracciones, sigue temas y exporta tus artículos guardados.',
     proFeatures: [
@@ -1158,9 +1167,9 @@ export const MEMBERSHIP_MODAL_MESSAGES: Record<
     signInToStart: 'Inicia sesión con Google para empezar',
     connectingGoogle: 'Conectando...',
     proAlreadyActive: 'Pro Activo',
-    payTossIdle: 'Pagar con tarjeta / pago rápido (₩4.900)',
+    payTossIdle: 'Pagar con tarjeta / pago rápido · $10',
     payTossBusy: 'Preparando pago...',
-    payStripeIdle: 'Suscripción internacional (Stripe)',
+    payStripeIdle: 'Suscripción internacional (Stripe · $10/mes)',
     payStripeBusy: 'Creando sesión...',
     checkoutReadyTitle: 'La página de pago seguro está lista.',
     portalReadyTitle: 'El portal de facturación está listo.',
@@ -1170,7 +1179,7 @@ export const MEMBERSHIP_MODAL_MESSAGES: Record<
     openInNewTab: 'Abrir en una nueva pestaña para pagar',
     adminGrantHint: 'Activa o prueba Pro en el Panel de administración →',
     feeClarificationNote:
-      'La tarifa de membresía Pro (₩4.900/mes) corresponde al servicio de resúmenes IA, filtrado de palabras clave, lectura sin anuncios y herramientas bursátiles, no a la venta de artículos externos.',
+      'La tarifa de membresía Pro ($10/30d) corresponde al servicio de resúmenes IA, filtrado de palabras clave, lectura sin anuncios y herramientas bursátiles, no a la venta de artículos externos.',
   },
   fr: {
     ...EN_MEMBERSHIP,
@@ -1198,7 +1207,7 @@ export const MEMBERSHIP_MODAL_MESSAGES: Record<
     basicFooterCurrent: 'Offre actuelle',
     basicFooterDefault: 'Offre de base',
     proTag: 'PRO · ABONNEMENT',
-    proPrice: '4 900 ₩',
+    proPrice: '10 $',
     proUnit: '/ 30 jours',
     proDesc: 'Lisez sans publicité et suivez jusqu’à 10 mots-clés en direct.',
     proFeatures: [
@@ -1210,9 +1219,9 @@ export const MEMBERSHIP_MODAL_MESSAGES: Record<
     signInToStart: 'Connexion Google pour activer Pro',
     connectingGoogle: 'Connexion...',
     proAlreadyActive: 'Pro Actif',
-    payTossIdle: 'Payer par carte / paiement rapide (4 900 ₩)',
+    payTossIdle: 'Payer par carte / paiement rapide · 10 $',
     payTossBusy: 'Préparation du paiement...',
-    payStripeIdle: 'Abonnement carte internationale (Stripe)',
+    payStripeIdle: 'Abonnement carte internationale (Stripe · 10 $/mois)',
     payStripeBusy: 'Création de session...',
     checkoutReadyTitle: 'La page de paiement sécurisé est prête.',
     portalReadyTitle: 'Le portail de facturation est prêt.',
@@ -1222,7 +1231,7 @@ export const MEMBERSHIP_MODAL_MESSAGES: Record<
     openInNewTab: 'Ouvrir dans un nouvel onglet pour payer',
     adminGrantHint: 'Accorder ou tester Pro dans le panneau Admin →',
     feeClarificationNote:
-      'Le tarif Pro (4 900 ₩/mois) rémunère les fonctions de synthèse IA, filtrage par mots-clés, lecture sans pub et suivi boursier, et non la vente d’articles de presse tiers.',
+      'Le tarif Pro (10 $/30j) rémunère les fonctions de synthèse IA, filtrage par mots-clés, lecture sans pub et suivi boursier, et non la vente d’articles de presse tiers.',
   },
   de: {
     ...EN_MEMBERSHIP,
@@ -1250,7 +1259,7 @@ export const MEMBERSHIP_MODAL_MESSAGES: Record<
     basicFooterCurrent: 'Aktueller Tarif',
     basicFooterDefault: 'Basistarif',
     proTag: 'PRO · MITGLIEDSCHAFT',
-    proPrice: '4.900 ₩',
+    proPrice: '10 $',
     proUnit: '/ 30 Tage',
     proDesc: 'Lesen ohne Werbung mit Stichwort-Überwachung und Export.',
     proFeatures: [
@@ -1262,9 +1271,9 @@ export const MEMBERSHIP_MODAL_MESSAGES: Record<
     signInToStart: 'Mit Google anmelden für Pro',
     connectingGoogle: 'Verbinden...',
     proAlreadyActive: 'Pro Aktiv',
-    payTossIdle: 'Mit Karte / Express-Zahlung zahlen (4.900 ₩)',
+    payTossIdle: 'Mit Karte / Express-Zahlung zahlen · 10 $',
     payTossBusy: 'Zahlung wird vorbereitet...',
-    payStripeIdle: 'Internationale Karte (Stripe)',
+    payStripeIdle: 'Internationale Karte (Stripe · 10 $/Monat)',
     payStripeBusy: 'Sitzung wird erstellt...',
     checkoutReadyTitle: 'Die sichere Zahlungsseite ist bereit.',
     portalReadyTitle: 'Das Abrechnungsportal ist bereit.',
@@ -1274,7 +1283,7 @@ export const MEMBERSHIP_MODAL_MESSAGES: Record<
     openInNewTab: 'Zum Bezahlen in neuem Tab öffnen',
     adminGrantHint: 'Pro-Status im Admin-Bereich testen oder vergeben →',
     feeClarificationNote:
-      'Der Pro-Beitrag (4.900 ₩/Monat) gilt für KI-Zusammenfassungen, Stichwortfilter, werbefreies Lesen und Börsentools — nicht für den Verkauf externer Nachrichtenartikel.',
+      'Der Pro-Beitrag (10 $/30T) gilt für KI-Zusammenfassungen, Stichwortfilter, werbefreies Lesen und Börsentools — nicht für den Verkauf externer Nachrichtenartikel.',
   },
   vi: {
     ...EN_MEMBERSHIP,
@@ -1302,7 +1311,7 @@ export const MEMBERSHIP_MODAL_MESSAGES: Record<
     basicFooterCurrent: 'Gói hiện tại',
     basicFooterDefault: 'Gói cơ bản',
     proTag: 'PRO · THÀNH VIÊN',
-    proPrice: '4.900 ₩',
+    proPrice: '$10',
     proUnit: '/ 30 ngày',
     proDesc: 'Đọc tin tập trung không quảng cáo và theo dõi từ khóa.',
     proFeatures: [
@@ -1314,9 +1323,9 @@ export const MEMBERSHIP_MODAL_MESSAGES: Record<
     signInToStart: 'Đăng nhập Google để dùng Pro',
     connectingGoogle: 'Đang kết nối...',
     proAlreadyActive: 'Đang dùng Pro',
-    payTossIdle: 'Thanh toán thẻ / ví Hàn Quốc (4.900 ₩)',
+    payTossIdle: 'Thanh toán thẻ / ví Hàn Quốc · $10',
     payTossBusy: 'Đang mở cổng thanh toán...',
-    payStripeIdle: 'Thẻ quốc tế định kỳ (Stripe)',
+    payStripeIdle: 'Thẻ quốc tế định kỳ (Stripe · $10/tháng)',
     payStripeBusy: 'Đang tạo phiên...',
     checkoutReadyTitle: 'Trang thanh toán an toàn đã sẵn sàng.',
     portalReadyTitle: 'Cổng quản lý thanh toán đã sẵn sàng.',
@@ -1326,7 +1335,7 @@ export const MEMBERSHIP_MODAL_MESSAGES: Record<
     openInNewTab: 'Mở ở tab mới để thanh toán',
     adminGrantHint: 'Cấp hoặc thử nghiệm gói Pro trong Bảng quản trị →',
     feeClarificationNote:
-      'Phí thành viên Pro (4.900 ₩/tháng) là phí dịch vụ cho tính năng tóm tắt AI, lọc từ khóa, đọc không quảng cáo và công cụ chứng khoán, không phải phí bán bài báo gốc.',
+      'Phí thành viên Pro ($10/30 ngày) là phí dịch vụ cho tính năng tóm tắt AI, lọc từ khóa, đọc không quảng cáo và công cụ chứng khoán, không phải phí bán bài báo gốc.',
   },
 };
 

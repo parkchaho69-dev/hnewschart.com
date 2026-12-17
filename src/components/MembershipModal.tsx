@@ -6,6 +6,7 @@ import {
   Check,
   CreditCard,
   ExternalLink,
+  FileText,
   LogIn,
   ShieldCheck,
   Users,
@@ -15,6 +16,8 @@ import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { SupportedLanguage } from '../lib/i18n';
 import { MEMBERSHIP_MODAL_MESSAGES } from '../lib/i18nModals';
+import { InvoiceRecord } from '../types/invoice';
+import { InvoiceModal } from './InvoiceModal';
 import { KakaoBadgeIcon } from './KakaoShareModal';
 import { PolicyDocType } from './PolicyModal';
 
@@ -87,6 +90,10 @@ export function MembershipModal({
   } | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [showNewTabHint, setShowNewTabHint] = useState(false);
+  const [invoices, setInvoices] = useState<InvoiceRecord[]>([]);
+  const [selectedInvoice, setSelectedInvoice] = useState<InvoiceRecord | null>(
+    null
+  );
 
   useEffect(() => {
     if (!isOpen) return;
@@ -94,7 +101,7 @@ export function MembershipModal({
     setErrorMsg(null);
     setShowNewTabHint(false);
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape' && !selectedInvoice) onClose();
     };
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
@@ -103,7 +110,34 @@ export function MembershipModal({
       document.body.style.overflow = prevOverflow;
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [isOpen, onClose]);
+  }, [isOpen, onClose, selectedInvoice]);
+
+  useEffect(() => {
+    if (!isOpen || !user || !isEmailVerified) {
+      setInvoices([]);
+      return;
+    }
+    let cancelled = false;
+    const loadInvoices = async () => {
+      try {
+        const idToken = await user.getIdToken();
+        const res = await fetch('/api/invoices', {
+          headers: { Authorization: `Bearer ${idToken}` },
+        });
+        if (!res.ok || cancelled) return;
+        const data = (await res.json()) as { invoices?: InvoiceRecord[] };
+        if (!cancelled && Array.isArray(data.invoices)) {
+          setInvoices(data.invoices);
+        }
+      } catch {
+        // Ignore transient fetch errors
+      }
+    };
+    void loadInvoices();
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, user, isEmailVerified, membership.latestInvoiceId]);
 
   if (!isOpen) return null;
 
@@ -152,7 +186,7 @@ export function MembershipModal({
           value: data.amount,
         },
         orderId: data.orderId,
-        orderName: data.orderName || 'H뉴스차트 Pro 멤버십 (30일)',
+        orderName: data.orderName || 'H뉴스차트 Pro 멤버십 (30일 · $10)',
         successUrl: `${window.location.origin}/?toss=success`,
         failUrl: `${window.location.origin}/?toss=fail`,
         customerEmail: data.customerEmail,
@@ -370,6 +404,11 @@ export function MembershipModal({
                 </span>
                 <span className="text-xs text-neutral-500">{m.proUnit}</span>
               </div>
+              <p className="mt-1 text-[11px] font-medium text-neutral-500 tabular-nums">
+                {lang === 'ko'
+                  ? `토스페이먼츠 원화 결제 시 약 ${membership.proPriceKrw.toLocaleString()}원 (환율 기준 $1 ≈ ${Math.round(membership.usdKrwRate).toLocaleString()}원)`
+                  : `Toss KRW checkout: ₩${membership.proPriceKrw.toLocaleString()} ($${membership.proPriceUsd} FX-adjusted)`}
+              </p>
               <p className="mt-2 text-xs leading-relaxed text-neutral-600">
                 {m.proDesc}
               </p>
@@ -425,7 +464,9 @@ export function MembershipModal({
                   >
                     <CreditCard className="h-4 w-4" aria-hidden="true" />
                     <span>
-                      {busyAction === 'toss' ? m.payTossBusy : m.payTossIdle}
+                      {busyAction === 'toss'
+                        ? m.payTossBusy
+                        : `${m.payTossIdle} (${membership.proPriceKrw.toLocaleString()}${lang === 'ko' ? '원' : ' KRW'})`}
                     </span>
                   </button>
 
@@ -476,6 +517,85 @@ export function MembershipModal({
           <p className="mt-3 border-t border-neutral-100 pt-3 text-xs leading-relaxed text-neutral-500">
             {m.feeClarificationNote}
           </p>
+
+          {user && isEmailVerified && (invoices.length > 0 || membership.latestReceiptUrl) && (
+            <div className="mt-4 rounded-xl border border-neutral-200 bg-[#F8F9FA] p-3.5">
+              <div className="mb-2.5 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-bold text-neutral-900">
+                  <FileText className="h-3.5 w-3.5 text-[#1A73E8]" aria-hidden="true" />
+                  <span>{m.invoicesSectionTitle}</span>
+                </div>
+                {membership.latestReceiptUrl && invoices.length === 0 && (
+                  <a
+                    href={membership.latestReceiptUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-[#1A73E8] hover:underline"
+                  >
+                    <span>{m.viewTossReceiptButton}</span>
+                    <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                  </a>
+                )}
+              </div>
+
+              {invoices.length > 0 && (
+                <div className="space-y-2">
+                  {invoices.map((inv) => (
+                    <div
+                      key={inv.id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-neutral-200 bg-white px-3 py-2 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono font-semibold text-neutral-900">
+                            {inv.invoiceNumber}
+                          </span>
+                          <span
+                            className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                              inv.status === 'paid'
+                                ? 'bg-[#E6F4EA] text-[#137333]'
+                                : 'bg-red-50 text-[#C5221F]'
+                            }`}
+                          >
+                            {inv.status === 'paid' ? 'PAID' : 'VOID'}
+                          </span>
+                        </div>
+                        <div className="mt-0.5 truncate text-[11px] text-neutral-500">
+                          {formatDateLocalized(inv.issuedAt, lang)} ·{' '}
+                          {inv.currency === 'KRW' && inv.amountKrw > 0
+                            ? `${inv.amountKrw.toLocaleString()}원`
+                            : `$${inv.amountUsd}`}{' '}
+                          · {inv.paymentMethod}
+                        </div>
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        {inv.receiptUrl && (
+                          <a
+                            href={inv.receiptUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100"
+                          >
+                            <span>{m.viewTossReceiptButton}</span>
+                            <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                          </a>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setSelectedInvoice(inv)}
+                          className="inline-flex items-center gap-1 rounded-md border border-neutral-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-neutral-700 hover:border-[#4285F4] hover:text-[#1A73E8]"
+                        >
+                          <FileText className="h-3 w-3" aria-hidden="true" />
+                          <span>{m.viewInvoiceButton}</span>
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
 
           {isAdmin && onOpenAdminPanel && (
             <div className="mt-4 border-t border-neutral-100 pt-3.5">
@@ -541,6 +661,12 @@ export function MembershipModal({
           )}
         </div>
       </div>
+
+      <InvoiceModal
+        invoice={selectedInvoice}
+        defaultLang={lang === 'ko' ? 'ko' : 'en'}
+        onClose={() => setSelectedInvoice(null)}
+      />
     </div>
   );
 }

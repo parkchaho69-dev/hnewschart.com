@@ -4,6 +4,7 @@ import { BUSINESS_INFO } from '../config/business';
 import { useLanguage } from '../context/LanguageContext';
 import { localizeBusinessField } from '../lib/i18n';
 import { ECOMMERCE_MODAL_MESSAGES } from '../lib/i18nModals';
+import { IbkEscrowBadge } from './IbkEscrowBadge';
 
 interface EcommerceGuideModalProps {
   isOpen: boolean;
@@ -181,6 +182,31 @@ export function EcommerceGuideModal({
                     : 'Toss PG Business Plan (PDF)'}
                 </span>
               </a>
+              <a
+                href="/hnewschart-escrow-exemption.pdf"
+                download="구매안전서비스_비적용_소명서_H뉴스차트.pdf"
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-900 transition-colors hover:bg-amber-100"
+              >
+                <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>
+                  {lang === 'ko'
+                    ? '구매안전서비스 비적용 소명서 (PDF)'
+                    : 'Escrow Exemption Statement (PDF)'}
+                </span>
+              </a>
+              <a
+                href="/hnewschart-escrow-exemption.jpg"
+                download="구매안전서비스_비적용_소명서_H뉴스차트.jpg"
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-neutral-200 bg-white px-3 py-1.5 text-xs font-semibold text-neutral-700 transition-colors hover:bg-neutral-50"
+              >
+                <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>
+                  {lang === 'ko'
+                    ? '소명서 이미지 (JPG)'
+                    : 'Exemption Statement (JPG)'}
+                </span>
+              </a>
+              <IbkEscrowBadge compact />
             </div>
           </section>
 

@@ -53,11 +53,7 @@ export function getTossClientKey(): string {
 }
 
 export function getTossSecretKey(): string {
-  return (
-    process.env.TOSS_SECRET_KEY ||
-    process.env.VITE_TOSS_SECRET_KEY ||
-    ''
-  ).trim();
+  return (process.env.TOSS_SECRET_KEY || '').trim();
 }
 
 export function isTossConfigured(): boolean {

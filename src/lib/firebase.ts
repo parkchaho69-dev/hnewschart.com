@@ -1076,7 +1076,7 @@ export type UploadSlotCategory =
   | '경제'
   | 'IT/과학'
   | '사회';
-export type UploadSlotMediaType = 'none' | 'image' | 'youtube' | 'embed';
+export type UploadSlotMediaType = 'none' | 'image' | 'youtube' | 'embed' | 'file';
 
 export const UPLOAD_SLOT_CATEGORIES: UploadSlotCategory[] = [
   '기획/공지',
@@ -1097,6 +1097,10 @@ export interface FirestoreUploadSlot {
   imageUrl: string;
   youtubeId: string;
   linkUrl: string;
+  fileUrl: string;
+  fileName: string;
+  fileMimeType: string;
+  fileSizeBytes: number;
   rightsConfirmed: boolean;
   published: boolean;
   updatedAt: string;
@@ -1112,30 +1116,47 @@ export interface UploadSlotSaveInput {
   imageUrl: string;
   youtubeId: string;
   linkUrl: string;
+  fileUrl?: string;
+  fileName?: string;
+  fileMimeType?: string;
+  fileSizeBytes?: number;
   rightsConfirmed: boolean;
   published: boolean;
 }
 
 export function getUploadSlotId(slotNumber: number): string {
-  const n = Math.min(20, Math.max(1, Math.trunc(slotNumber)));
+  const n = Math.min(10, Math.max(1, Math.trunc(slotNumber)));
   return `slot_${String(n).padStart(2, '0')}`;
+}
+
+const UPLOAD_SPACE_LOCAL_MEDIA_REGEX =
+  /^\/api\/upload-space\/media\/[a-zA-Z0-9_-]+\.[a-z0-9]+$/;
+
+function sanitizeUploadSlotMediaUrl(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  const trimmed = value.trim();
+  if (!trimmed) return '';
+  if (UPLOAD_SPACE_LOCAL_MEDIA_REGEX.test(trimmed)) {
+    return trimmed.length <= 1024 ? trimmed : '';
+  }
+  return sanitizeHttpUrl(trimmed);
 }
 
 function parseUploadSlotDoc(
   docId: string,
   raw: Record<string, unknown>
 ): FirestoreUploadSlot | null {
-  const numMatch = docId.match(/^slot_(0[1-9]|1[0-9]|20)$/);
+  const numMatch = docId.match(/^slot_(0[1-9]|10)$/);
   const slotNumber =
     typeof raw.slotNumber === 'number' &&
     Number.isInteger(raw.slotNumber) &&
     raw.slotNumber >= 1 &&
-    raw.slotNumber <= 20
+    raw.slotNumber <= 10
       ? raw.slotNumber
       : numMatch
         ? Number.parseInt(numMatch[1], 10)
         : 0;
-  if (slotNumber < 1 || slotNumber > 20) return null;
+  if (slotNumber < 1 || slotNumber > 10) return null;
 
   const category: UploadSlotCategory = UPLOAD_SLOT_CATEGORIES.includes(
     raw.category as UploadSlotCategory
@@ -1146,7 +1167,8 @@ function parseUploadSlotDoc(
   const mediaType: UploadSlotMediaType =
     raw.mediaType === 'image' ||
     raw.mediaType === 'youtube' ||
-    raw.mediaType === 'embed'
+    raw.mediaType === 'embed' ||
+    raw.mediaType === 'file'
       ? raw.mediaType
       : 'none';
 
@@ -1167,6 +1189,13 @@ function parseUploadSlotDoc(
     imageUrl: typeof raw.imageUrl === 'string' ? raw.imageUrl : '',
     youtubeId: typeof raw.youtubeId === 'string' ? raw.youtubeId : '',
     linkUrl: typeof raw.linkUrl === 'string' ? raw.linkUrl : '',
+    fileUrl: typeof raw.fileUrl === 'string' ? raw.fileUrl : '',
+    fileName: typeof raw.fileName === 'string' ? raw.fileName : '',
+    fileMimeType: typeof raw.fileMimeType === 'string' ? raw.fileMimeType : '',
+    fileSizeBytes:
+      typeof raw.fileSizeBytes === 'number' && Number.isFinite(raw.fileSizeBytes)
+        ? Math.max(0, Math.trunc(raw.fileSizeBytes))
+        : 0,
     rightsConfirmed: raw.rightsConfirmed === true,
     published: raw.published === true,
     updatedAt: updatedIso,
@@ -1179,7 +1208,7 @@ export async function fetchPublishedUploadSlots(): Promise<FirestoreUploadSlot[]
       collection(db, 'upload_slots'),
       where('published', '==', true),
       orderBy('slotNumber', 'asc'),
-      limit(20)
+      limit(10)
     );
     const snap = await getDocs(q);
     const items: FirestoreUploadSlot[] = [];
@@ -1207,7 +1236,7 @@ export async function fetchAllUploadSlotsForAdmin(): Promise<
     const q = query(
       collection(db, 'upload_slots'),
       orderBy('slotNumber', 'asc'),
-      limit(20)
+      limit(10)
     );
     const snap = await getDocs(q);
     const items: FirestoreUploadSlot[] = [];
@@ -1230,8 +1259,8 @@ export async function saveUploadSlotToFirestore(
   input: UploadSlotSaveInput
 ): Promise<FirestoreUploadSlot> {
   const slotNumber = Math.trunc(input.slotNumber);
-  if (!Number.isInteger(slotNumber) || slotNumber < 1 || slotNumber > 20) {
-    throw new Error('슬롯 번호는 1번부터 20번까지만 선택할 수 있습니다.');
+  if (!Number.isInteger(slotNumber) || slotNumber < 1 || slotNumber > 10) {
+    throw new Error('슬롯 번호는 1번부터 10번까지만 선택할 수 있습니다.');
   }
   const title = clampString(input.title, 160);
   if (!title) {
@@ -1253,19 +1282,34 @@ export async function saveUploadSlotToFirestore(
   const mediaType: UploadSlotMediaType =
     input.mediaType === 'image' ||
     input.mediaType === 'youtube' ||
-    input.mediaType === 'embed'
+    input.mediaType === 'embed' ||
+    input.mediaType === 'file'
       ? input.mediaType
       : 'none';
   const safeYoutubeId =
     mediaType === 'youtube' && YOUTUBE_ID_REGEX.test(input.youtubeId.trim())
       ? input.youtubeId.trim()
       : '';
+  const safeFileUrl =
+    mediaType === 'file' ? sanitizeUploadSlotMediaUrl(input.fileUrl) : '';
+  const safeFileName =
+    mediaType === 'file' && safeFileUrl ? clampString(input.fileName, 180) : '';
+  const safeFileMimeType =
+    mediaType === 'file' && safeFileUrl
+      ? clampString(input.fileMimeType, 120)
+      : '';
+  const safeFileSizeBytes =
+    mediaType === 'file' && safeFileUrl
+      ? Math.trunc(clampNumber(input.fileSizeBytes, 0, 52428800, 0))
+      : 0;
   const safeImageUrl =
     mediaType === 'image' || mediaType === 'embed'
-      ? sanitizeHttpUrl(input.imageUrl)
-      : safeYoutubeId
-        ? `https://i.ytimg.com/vi/${safeYoutubeId}/hqdefault.jpg`
-        : '';
+      ? sanitizeUploadSlotMediaUrl(input.imageUrl)
+      : mediaType === 'file' && safeFileMimeType.startsWith('image/')
+        ? safeFileUrl
+        : safeYoutubeId
+          ? `https://i.ytimg.com/vi/${safeYoutubeId}/hqdefault.jpg`
+          : '';
 
   const payload = {
     id: slotId,
@@ -1280,6 +1324,10 @@ export async function saveUploadSlotToFirestore(
     imageUrl: safeImageUrl,
     youtubeId: safeYoutubeId,
     linkUrl: sanitizeHttpUrl(input.linkUrl),
+    fileUrl: safeFileUrl,
+    fileName: safeFileName,
+    fileMimeType: safeFileMimeType,
+    fileSizeBytes: safeFileSizeBytes,
     rightsConfirmed: true,
     published: Boolean(input.published),
     updatedAt: serverTimestamp(),
@@ -1301,7 +1349,7 @@ export async function deleteUploadSlotFromFirestore(
   slotNumber: number
 ): Promise<void> {
   const n = Math.trunc(slotNumber);
-  if (!Number.isInteger(n) || n < 1 || n > 20) {
+  if (!Number.isInteger(n) || n < 1 || n > 10) {
     throw new Error('유효하지 않은 슬롯 번호입니다.');
   }
   const slotId = getUploadSlotId(n);

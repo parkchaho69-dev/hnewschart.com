@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
   ChevronRight,
@@ -12,6 +12,12 @@ import {
 import { AdPlacement } from './components/AdPlacement';
 import { AdUploadModal } from './components/AdUploadModal';
 import { AdminSubscribersModal } from './components/AdminSubscribersModal';
+import {
+  AiSearchQuotaInfo,
+  AiSearchResultData,
+  AiSearchResultsPanel,
+  MatchedPressDomainLink,
+} from './components/AiSearchResultsPanel';
 import { ArticleModal } from './components/ArticleModal';
 import { AuthModal } from './components/AuthModal';
 import { CategoryTabs } from './components/CategoryTabs';
@@ -27,18 +33,31 @@ import { PolicyDocType, PolicyModal } from './components/PolicyModal';
 import { PolicyStandalonePage } from './components/PolicyStandalonePage';
 import { PressDomainsDirectory } from './components/PressDomainsDirectory';
 import { UploadSpaceModal } from './components/UploadSpaceModal';
-import { UploadSpaceSection } from './components/UploadSpaceSection';
+import {
+  UploadSpaceDetailModal,
+  UploadSpaceSection,
+  UploadSpaceSlot2Banner,
+  usePublishedUploadSlots,
+} from './components/UploadSpaceSection';
 import { BUSINESS_INFO } from './config/business';
 import { useAuth } from './context/AuthContext';
 import { useLanguage } from './context/LanguageContext';
 import { NEWS_CATEGORIES } from './data/news';
-import { OFFICIAL_PRESS_DOMAINS } from './data/pressDomains';
+import {
+  GLOBAL_PRESS_DOMAINS,
+  OFFICIAL_PRESS_DOMAINS,
+  matchesGlobalPressQuery,
+  matchesOfficialPressQuery,
+} from './data/pressDomains';
 import {
   buildAppSharePayload,
   buildArticleSharePayload,
   type KakaoSharePayload,
 } from './lib/kakaoShare';
-import { isQuotaExceededMessage } from './lib/firebase';
+import {
+  FirestoreUploadSlot,
+  isQuotaExceededMessage,
+} from './lib/firebase';
 import {
   formatUpdatedTimeLocalized,
   localizeBusinessField,
@@ -59,6 +78,7 @@ interface NewsApiResponse {
 export default function App() {
   const {
     user,
+    isAdmin,
     isEmailVerified,
     firestoreBookmarks,
     bookmarkCount,
@@ -100,6 +120,15 @@ export default function App() {
 
   const [activeCategory, setActiveCategory] = useState<NewsCategory>('전체');
   const [searchQuery, setSearchQuery] = useState('');
+  const [aiSearchLoading, setAiSearchLoading] = useState(false);
+  const [aiSearchError, setAiSearchError] = useState<string | null>(null);
+  const [aiSearchQuotaExceeded, setAiSearchQuotaExceeded] = useState(false);
+  const [aiSearchQuota, setAiSearchQuota] =
+    useState<AiSearchQuotaInfo | null>(null);
+  const [aiSearchResult, setAiSearchResult] =
+    useState<AiSearchResultData | null>(null);
+  const aiSearchAbortRef = useRef<AbortController | null>(null);
+  const aiSearchSeqRef = useRef(0);
   const [showSavedOnly, setShowSavedOnly] = useState(false);
   const [selectedArticle, setSelectedArticle] = useState<NewsArticle | null>(
     null
@@ -117,6 +146,18 @@ export default function App() {
   const [showUploadSpaceModal, setShowUploadSpaceModal] = useState(false);
   const [uploadSpaceInitialSlot, setUploadSpaceInitialSlot] = useState(1);
   const [uploadSlotsRefreshKey, setUploadSlotsRefreshKey] = useState(0);
+  const [activeUploadSlot, setActiveUploadSlot] =
+    useState<FirestoreUploadSlot | null>(null);
+  const { slots: uploadSlots, isLoading: isLoadingUploadSlots } =
+    usePublishedUploadSlots(uploadSlotsRefreshKey);
+  const uploadSlot2 = useMemo(
+    () => uploadSlots.find((s) => s.slotNumber === 2) ?? null,
+    [uploadSlots]
+  );
+  const uploadBoardSlots = useMemo(
+    () => uploadSlots.filter((s) => s.slotNumber !== 2),
+    [uploadSlots]
+  );
   const [kakaoSharePayload, setKakaoSharePayload] =
     useState<KakaoSharePayload | null>(null);
   const [handledInitialArticleParam, setHandledInitialArticleParam] =
@@ -232,6 +273,17 @@ export default function App() {
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
 
+  const matchingPressDomainCount = useMemo(() => {
+    if (!normalizedQuery) return OFFICIAL_PRESS_DOMAINS.length;
+    const koCount = OFFICIAL_PRESS_DOMAINS.filter((entry) =>
+      matchesOfficialPressQuery(entry, normalizedQuery)
+    ).length;
+    const globalCount = GLOBAL_PRESS_DOMAINS.filter((entry) =>
+      matchesGlobalPressQuery(entry, normalizedQuery)
+    ).length;
+    return koCount + globalCount;
+  }, [normalizedQuery]);
+
   const categoryCounts = useMemo(() => {
     const counts: Record<NewsCategory, number> = {
       전체: 0,
@@ -241,14 +293,18 @@ export default function App() {
       사회: 0,
     };
 
-    for (const entry of OFFICIAL_PRESS_DOMAINS) {
-      if (
-        normalizedQuery &&
-        !entry.domain.toLowerCase().includes(normalizedQuery) &&
-        !entry.name.toLowerCase().includes(normalizedQuery)
-      ) {
-        continue;
-      }
+    const filteredDomains = normalizedQuery
+      ? OFFICIAL_PRESS_DOMAINS.filter((entry) =>
+          matchesOfficialPressQuery(entry, normalizedQuery)
+        )
+      : OFFICIAL_PRESS_DOMAINS;
+
+    const targetPool =
+      normalizedQuery && filteredDomains.length > 0
+        ? filteredDomains
+        : OFFICIAL_PRESS_DOMAINS;
+
+    for (const entry of targetPool) {
       counts.전체 += 1;
       for (const cat of entry.categories) {
         counts[cat] += 1;
@@ -256,6 +312,96 @@ export default function App() {
     }
     return counts;
   }, [normalizedQuery]);
+
+  const searchMatchedArticles = useMemo(() => {
+    if (!normalizedQuery) return [];
+    const tokens = [normalizedQuery];
+    if (aiSearchResult?.correctedQuery) {
+      tokens.push(aiSearchResult.correctedQuery.trim().toLowerCase());
+    }
+    const aiArticleIdSet = new Set(aiSearchResult?.matchedArticleIds ?? []);
+
+    const matched = articles.filter((article) => {
+      if (aiArticleIdSet.has(article.id)) return true;
+      const display = getTranslatedArticle(article);
+      const haystack = `${article.title} ${article.summary} ${article.press} ${article.category} ${display.title} ${display.summary} ${display.press}`
+        .toLowerCase();
+      return tokens.some((tk) => tk && haystack.includes(tk));
+    });
+
+    if (activeCategory === '전체') return matched;
+    return [...matched].sort((a, b) => {
+      const aMatch = a.category === activeCategory ? 0 : 1;
+      const bMatch = b.category === activeCategory ? 0 : 1;
+      return aMatch - bMatch;
+    });
+  }, [
+    articles,
+    normalizedQuery,
+    activeCategory,
+    aiSearchResult,
+    getTranslatedArticle,
+  ]);
+
+  const searchMatchedDomains = useMemo<MatchedPressDomainLink[]>(() => {
+    if (!normalizedQuery && !aiSearchResult) return [];
+    const byDomain = new Map<string, MatchedPressDomainLink>();
+    const queries = [normalizedQuery];
+    if (aiSearchResult?.correctedQuery) {
+      queries.push(aiSearchResult.correctedQuery.trim().toLowerCase());
+    }
+
+    for (const q of queries) {
+      if (!q) continue;
+      for (const entry of OFFICIAL_PRESS_DOMAINS) {
+        if (!byDomain.has(entry.domain) && matchesOfficialPressQuery(entry, q)) {
+          byDomain.set(entry.domain, {
+            domain: entry.domain,
+            name: entry.name,
+            isGlobal: false,
+          });
+        }
+      }
+      for (const entry of GLOBAL_PRESS_DOMAINS) {
+        if (!byDomain.has(entry.domain) && matchesGlobalPressQuery(entry, q)) {
+          byDomain.set(entry.domain, {
+            domain: entry.domain,
+            name: lang === 'ko' ? entry.koName : entry.name,
+            isGlobal: true,
+          });
+        }
+      }
+    }
+
+    for (const rawDomain of aiSearchResult?.matchedDomains ?? []) {
+      const clean = rawDomain
+        .trim()
+        .toLowerCase()
+        .replace(/^www\./, '');
+      if (!clean || byDomain.has(clean)) continue;
+      const koEntry = OFFICIAL_PRESS_DOMAINS.find((e) => e.domain === clean);
+      if (koEntry) {
+        byDomain.set(clean, { domain: clean, name: koEntry.name, isGlobal: false });
+        continue;
+      }
+      const globalEntry = GLOBAL_PRESS_DOMAINS.find((e) => e.domain === clean);
+      if (globalEntry) {
+        byDomain.set(clean, {
+          domain: clean,
+          name: lang === 'ko' ? globalEntry.koName : globalEntry.name,
+          isGlobal: true,
+        });
+        continue;
+      }
+      byDomain.set(clean, {
+        domain: clean,
+        name: clean === 'naver.com' ? (lang === 'ko' ? '네이버 (NAVER)' : 'NAVER') : clean,
+        isGlobal: false,
+      });
+    }
+
+    return Array.from(byDomain.values()).slice(0, 9);
+  }, [normalizedQuery, aiSearchResult, lang]);
 
   const savedVisibleArticles = useMemo(() => {
     return savedArticles.filter((article) => {
@@ -449,9 +595,167 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, []);
 
+  const dismissAiSearchPanel = useCallback(() => {
+    aiSearchAbortRef.current?.abort();
+    aiSearchAbortRef.current = null;
+    aiSearchSeqRef.current += 1;
+    setAiSearchLoading(false);
+    setAiSearchError(null);
+    setAiSearchQuotaExceeded(false);
+    setAiSearchResult(null);
+  }, []);
+
+  const handleSearchInputChange = useCallback((nextValue: string) => {
+    setSearchQuery(nextValue);
+    if (!nextValue.trim()) {
+      aiSearchAbortRef.current?.abort();
+      aiSearchAbortRef.current = null;
+      aiSearchSeqRef.current += 1;
+      setAiSearchLoading(false);
+      setAiSearchError(null);
+      setAiSearchQuotaExceeded(false);
+      setAiSearchResult(null);
+    } else {
+      setAiSearchError(null);
+      setAiSearchQuotaExceeded(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    const loadQuota = async () => {
+      try {
+        const headers: Record<string, string> = {};
+        if (user && isEmailVerified) {
+          const token = await user.getIdToken();
+          if (token) headers.Authorization = `Bearer ${token}`;
+        }
+        const res = await fetch('/api/ai/search-quota', { headers });
+        if (!res.ok) return;
+        const data = (await res.json()) as {
+          ok?: boolean;
+          quota?: AiSearchQuotaInfo;
+        };
+        if (!cancelled && data.ok && data.quota) {
+          setAiSearchQuota(data.quota);
+          if (
+            data.quota.tier === 'pro' ||
+            data.quota.tier === 'admin' ||
+            (data.quota.remainingToday ?? 0) > 0
+          ) {
+            setAiSearchQuotaExceeded(false);
+          }
+        }
+      } catch {
+        // Ignore transient quota status fetch errors
+      }
+    };
+    void loadQuota();
+    return () => {
+      cancelled = true;
+    };
+  }, [user, isEmailVerified, isPro, isAdmin]);
+
+  const runAiSearch = useCallback(
+    async (queryOverride?: string) => {
+      const targetQuery = (queryOverride ?? searchQuery).trim();
+      if (!targetQuery) return;
+
+      if (queryOverride !== undefined && queryOverride !== searchQuery) {
+        setSearchQuery(targetQuery);
+      }
+      if (showSavedOnly) {
+        setShowSavedOnly(false);
+      }
+
+      aiSearchAbortRef.current?.abort();
+      const controller = new AbortController();
+      aiSearchAbortRef.current = controller;
+      const seq = aiSearchSeqRef.current + 1;
+      aiSearchSeqRef.current = seq;
+
+      setAiSearchLoading(true);
+      setAiSearchError(null);
+      setAiSearchQuotaExceeded(false);
+
+      try {
+        const headers: Record<string, string> = {
+          'Content-Type': 'application/json',
+        };
+        if (user && isEmailVerified) {
+          const token = await user.getIdToken();
+          if (token) headers.Authorization = `Bearer ${token}`;
+        }
+
+        const response = await fetch('/api/ai/search', {
+          method: 'POST',
+          headers,
+          signal: controller.signal,
+          body: JSON.stringify({
+            query: targetQuery,
+            lang,
+            category: activeCategory,
+          }),
+        });
+        const data = (await response.json()) as {
+          ok?: boolean;
+          code?: string;
+          quota?: AiSearchQuotaInfo;
+          result?: AiSearchResultData;
+          error?: string;
+        };
+
+        if (seq !== aiSearchSeqRef.current) return;
+
+        if (data.quota) {
+          setAiSearchQuota(data.quota);
+        }
+
+        if (data.code === 'DAILY_QUOTA_EXCEEDED') {
+          setAiSearchQuotaExceeded(true);
+          setAiSearchError(null);
+          return;
+        }
+
+        if (!response.ok || !data.ok || !data.result) {
+          throw new Error(
+            data.error ||
+              (lang === 'ko'
+                ? 'AI 스마트 검색 결과를 불러오지 못했습니다.'
+                : 'Failed to load AI search results.')
+          );
+        }
+
+        setAiSearchResult(data.result);
+      } catch (err) {
+        if ((err as { name?: string })?.name === 'AbortError') return;
+        if (seq !== aiSearchSeqRef.current) return;
+        setAiSearchError(
+          err instanceof Error
+            ? err.message
+            : lang === 'ko'
+              ? 'AI 검색 중 오류가 발생했습니다.'
+              : 'Error running AI search.'
+        );
+      } finally {
+        if (seq === aiSearchSeqRef.current) {
+          setAiSearchLoading(false);
+        }
+      }
+    },
+    [searchQuery, lang, activeCategory, showSavedOnly, user, isEmailVerified]
+  );
+
+  useEffect(() => {
+    return () => {
+      aiSearchAbortRef.current?.abort();
+    };
+  }, []);
+
   const handleResetAll = () => {
     setActiveCategory('전체');
     setSearchQuery('');
+    dismissAiSearchPanel();
     setShowSavedOnly(false);
   };
 
@@ -472,8 +776,21 @@ export default function App() {
     <div className="flex min-h-screen flex-col bg-[#F8F9FA] text-neutral-900">
       <NewsHeader
         searchQuery={searchQuery}
-        onSearchChange={setSearchQuery}
+        onSearchChange={handleSearchInputChange}
+        onSubmitSearch={(q) => void runAiSearch(q)}
+        isAiSearching={aiSearchLoading}
         onResetAll={handleResetAll}
+      />
+
+      {/* Upload Space Slot #2 Card Directly Below Search Bar */}
+      <UploadSpaceSlot2Banner
+        slot={uploadSlot2}
+        isLoading={isLoadingUploadSlots}
+        onSelectSlot={setActiveUploadSlot}
+        onOpenManager={(slotNum) => {
+          setUploadSpaceInitialSlot(slotNum);
+          setShowUploadSpaceModal(true);
+        }}
       />
 
       <CategoryTabs
@@ -578,15 +895,35 @@ export default function App() {
           </div>
         )}
 
+        {!showSavedOnly && normalizedQuery.length > 0 && (
+          <AiSearchResultsPanel
+            query={searchQuery}
+            isSearching={aiSearchLoading}
+            error={aiSearchError}
+            quotaExceeded={aiSearchQuotaExceeded}
+            quota={aiSearchQuota}
+            aiResult={aiSearchResult}
+            matchedArticles={searchMatchedArticles}
+            matchedDomains={searchMatchedDomains}
+            hasNoPressDomainMatch={matchingPressDomainCount === 0}
+            onRunAiSearch={(q) => void runAiSearch(q)}
+            onApplySuggestedQuery={(suggested) => void runAiSearch(suggested)}
+            onSelectArticle={setSelectedArticle}
+            onClearAll={() => handleSearchInputChange('')}
+            onDismissAiPanel={dismissAiSearchPanel}
+            onOpenMembership={() => setShowMembershipModal(true)}
+          />
+        )}
+
         {!showSavedOnly && (
           <MarketIndicesBar
             onOpenEconomyNews={() => {
               setActiveCategory('경제');
-              setSearchQuery('');
+              handleSearchInputChange('');
             }}
             onSearchMarketNews={(keyword) => {
               setActiveCategory('전체');
-              setSearchQuery(keyword);
+              void runAiSearch(keyword);
             }}
           />
         )}
@@ -773,7 +1110,7 @@ export default function App() {
               categoryPressCount={categoryCounts[activeCategory]}
               refreshSignal={liveBriefRefreshSignal}
               onSelectCategory={handleSelectCategory}
-              onSelectKeyword={(kw) => setSearchQuery(kw)}
+              onSelectKeyword={(kw) => void runAiSearch(kw)}
             />
 
             {/* 2. All 57 Official Press Domains Directory by Sector */}
@@ -782,25 +1119,22 @@ export default function App() {
               searchQuery={searchQuery}
               categoryCounts={categoryCounts}
               onSelectCategory={handleSelectCategory}
+              articles={articles}
+              onSelectArticle={setSelectedArticle}
+              onRunAiSearch={(q) => void runAiSearch(q)}
             />
 
-            {/* 4. Operator Self-Authored Upload Space (1-20) */}
+            {/* 4. Operator Self-Authored Upload Space (1-10, excluding Slot #2 pinned under search bar) */}
             <UploadSpaceSection
               refreshKey={uploadSlotsRefreshKey}
+              slots={uploadBoardSlots}
+              isLoading={isLoadingUploadSlots}
+              onSelectSlot={setActiveUploadSlot}
               onOpenManager={(slotNum) => {
                 setUploadSpaceInitialSlot(slotNum ?? 1);
                 setShowUploadSpaceModal(true);
               }}
             />
-
-            {/* 5. Sponsor Ad Slot (Non-Pro) */}
-            {!isPro && (
-              <AdPlacement
-                refreshKey={adRefreshKey}
-                onOpenPartnerInfo={() => setActivePolicyDoc('partner')}
-                onOpenAdUpload={() => setShowAdUploadModal(true)}
-              />
-            )}
           </>
         )}
       </main>
@@ -808,7 +1142,9 @@ export default function App() {
       {/* Bottom Single Paid Membership Entry (Kakao Share & Bookmarks inside MembershipModal) */}
       <section
         aria-label="H뉴스차트 유료 멤버십 바로가기"
-        className="mx-auto w-full max-w-[1200px] px-4 pb-8 sm:px-6"
+        className={`mx-auto w-full max-w-[1200px] px-4 sm:px-6 ${
+          !isPro || isAdmin ? 'pb-0' : 'pb-8'
+        }`}
       >
         <div className="overflow-hidden rounded-xl border border-neutral-200 bg-white">
           <button
@@ -842,6 +1178,17 @@ export default function App() {
           </button>
         </div>
       </section>
+
+      {/* Bottom AD Sponsor Slot */}
+      {(!isPro || isAdmin) && (
+        <div className="mx-auto w-full max-w-[1200px] px-4 sm:px-6">
+          <AdPlacement
+            refreshKey={adRefreshKey}
+            onOpenPartnerInfo={() => setActivePolicyDoc('partner')}
+            onOpenAdUpload={() => setShowAdUploadModal(true)}
+          />
+        </div>
+      )}
 
       {/* Editorial Footer with Legal, Business Registration & Policy Links */}
       <footer className="border-t border-neutral-200 bg-white">
@@ -1045,8 +1392,8 @@ export default function App() {
                 </dl>
                 <p className="mt-2 text-neutral-500">
                   {lang === 'ko'
-                    ? `저작권 보호 안내: 본 서비스는 타 언론사 기사·사진을 게시·배포하지 않으며, 분야별 실시간 AI 자체 브리핑(100자 이내)·전체 57개 언론사 분야별 공식 도메인 링크 및 자체 제작 업로드 스페이스만 제공합니다. 권리침해·게시중단(저작권법 제103조) 요청: ${BUSINESS_INFO.supportEmail} (`
-                    : `Copyright Notice: HNewsChart does not publish third-party news articles or photos and provides original real-time AI briefings (within 100 chars), all 57 official publisher domain links by sector, and self-authored upload space only. Takedown requests: ${BUSINESS_INFO.supportEmail} (`}
+                    ? `저작권 보호 안내: 본 서비스는 타 언론사 기사·사진을 게시·배포하지 않으며, 분야별 실시간 AI 자체 브리핑(100자 이내)·국내 57개 및 세계 주요 36개 언론사 공식 도메인 링크·자체 제작 업로드 스페이스만 제공합니다. 권리침해·게시중단(저작권법 제103조) 요청: ${BUSINESS_INFO.supportEmail} (`
+                    : `Copyright Notice: HNewsChart does not publish third-party news articles or photos and provides original real-time AI briefings (within 100 chars), 57 Korea & 36 Global official publisher domain links, and self-authored upload space only. Takedown requests: ${BUSINESS_INFO.supportEmail} (`}
                   <button
                     type="button"
                     onClick={() => setActivePolicyDoc('ip')}
@@ -1149,6 +1496,15 @@ export default function App() {
         isOpen={showAdUploadModal}
         onClose={() => setShowAdUploadModal(false)}
         onAdUpdated={() => setAdRefreshKey((k) => k + 1)}
+      />
+
+      <UploadSpaceDetailModal
+        activeSlot={activeUploadSlot}
+        onClose={() => setActiveUploadSlot(null)}
+        onOpenManager={(slotNum) => {
+          setUploadSpaceInitialSlot(slotNum);
+          setShowUploadSpaceModal(true);
+        }}
       />
 
       <UploadSpaceModal

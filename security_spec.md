@@ -22,4 +22,4 @@
 10. **Orphaned Subcollection Write (`/users/{userId}/bookmarks/{id}`)**: Writing a bookmark when parent `/users/{userId}` does not exist -> `PERMISSION_DENIED`.
 11. **Admin Self-Assignment (`/admins/{uid}`)**: Authenticated user tries `create` or `update` on `/admins/{uid}` -> `PERMISSION_DENIED`.
 12. **Value & URL Scheme Poisoning (`/users/{userId}/bookmarks/{id}`)**: `url: "javascript:alert(1)"` or invalid `category: "루머"` or 10KB `title` -> `PERMISSION_DENIED`.
-13. **Upload Slot Boundary & IP Bypass (`/upload_slots/slot_21` or `rightsConfirmed: false`)**: Writing outside slots 1-20, setting `rightsConfirmed: false`, or non-admin write/draft list -> `PERMISSION_DENIED`.
+13. **Upload Slot Boundary & IP Bypass (`/upload_slots/slot_11` or `rightsConfirmed: false`)**: Writing outside slots 1-10, setting `rightsConfirmed: false`, or non-admin write/draft list -> `PERMISSION_DENIED`.

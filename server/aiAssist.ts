@@ -1,7 +1,8 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import { ThinkingLevel, Type } from '@google/genai';
+import { getGeminiApiKeys, getGeminiClientForKey } from './keyConfig.ts';
 
 const MODEL_ID = 'gemini-4-hydrogen';
 const FALLBACK_MODEL_ID = 'gemini-3.5-flash-lite';
@@ -15,14 +16,14 @@ const PRIMARY_QUOTA_COOLDOWN_MS = 10 * 60 * 1000;
 let primaryQuotaCooldownUntil = 0;
 const ttsModelCooldownUntil = new Map<string, number>();
 
-function getGeminiApiKey(): string {
-  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
-  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+function requireGeminiKeys() {
+  const keys = getGeminiApiKeys();
+  if (keys.length === 0) {
     throw new Error(
       'AI 기능에 필요한 GEMINI_API_KEY가 설정되지 않았습니다. Settings → Secrets에서 확인해 주세요.'
     );
   }
-  return apiKey;
+  return keys;
 }
 
 function extractJsonText(rawText: string): string {
@@ -135,12 +136,23 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function isKeyAuthError(err: unknown): boolean {
+  const details = parseGeminiErrorDetails(err);
+  const text = `${details.status ?? ''} ${details.message}`.toUpperCase();
+  return (
+    details.code === 400 ||
+    details.code === 403 ||
+    text.includes('API_KEY_INVALID') ||
+    text.includes('PERMISSION_DENIED')
+  );
+}
+
 async function generateJsonWithFallback(params: {
   contents: string | { parts: Array<Record<string, unknown>> };
   systemInstruction: string;
   responseSchema: Record<string, unknown>;
 }): Promise<string> {
-  const ai = getGeminiClient();
+  const keys = requireGeminiKeys();
   const now = Date.now();
   const candidateModels =
     now < primaryQuotaCooldownUntil
@@ -149,81 +161,47 @@ async function generateJsonWithFallback(params: {
 
   let lastError: unknown;
 
-  for (const model of candidateModels) {
-    const thinkingLevel =
-      model === FALLBACK_MODEL_ID ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW;
+  for (const { slot, apiKey } of keys) {
+    const ai = getGeminiClientForKey(apiKey);
+    for (const model of candidateModels) {
+      const thinkingLevel =
+        model === FALLBACK_MODEL_ID ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW;
 
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      try {
-        const response = await ai.models.generateContent({
-          model,
-          contents: params.contents as never,
-          config: {
-            thinkingConfig: { thinkingLevel },
-            systemInstruction: params.systemInstruction,
-            responseMimeType: 'application/json',
-            responseSchema: params.responseSchema as never,
-          },
-        });
-        return extractJsonText(response.text ?? '{}');
-      } catch (err) {
-        lastError = err;
-        if (isQuotaError(err)) {
-          if (model === MODEL_ID) {
-            primaryQuotaCooldownUntil = Date.now() + PRIMARY_QUOTA_COOLDOWN_MS;
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        try {
+          const response = await ai.models.generateContent({
+            model,
+            contents: params.contents as never,
+            config: {
+              thinkingConfig: { thinkingLevel },
+              systemInstruction: params.systemInstruction,
+              responseMimeType: 'application/json',
+              responseSchema: params.responseSchema as never,
+            },
+          });
+          return extractJsonText(response.text ?? '{}');
+        } catch (err) {
+          lastError = err;
+          if (isQuotaError(err)) {
+            if (slot === 'primary' && model === MODEL_ID) {
+              primaryQuotaCooldownUntil = Date.now() + PRIMARY_QUOTA_COOLDOWN_MS;
+            }
+            break; // Try next model or backup key
           }
-          break; // Try next model immediately
+          if (isKeyAuthError(err)) {
+            break; // Fail over to backup key if available
+          }
+          if (isTransientError(err) && attempt === 0) {
+            await sleep(450);
+            continue;
+          }
+          throw err;
         }
-        if (isTransientError(err) && attempt === 0) {
-          await sleep(450);
-          continue;
-        }
-        throw err;
       }
     }
   }
 
   throw lastError;
-}
-
-let cachedAiClient: GoogleGenAI | null = null;
-let cachedAiKey = '';
-let cachedTtsAiClient: GoogleGenAI | null = null;
-let cachedTtsAiKey = '';
-
-function getGeminiClient(): GoogleGenAI {
-  const apiKey = getGeminiApiKey();
-  if (cachedAiClient && cachedAiKey === apiKey) {
-    return cachedAiClient;
-  }
-  cachedAiKey = apiKey;
-  cachedAiClient = new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
-  return cachedAiClient;
-}
-
-function getTtsGeminiClient(): GoogleGenAI {
-  const apiKey = getGeminiApiKey();
-  if (cachedTtsAiClient && cachedTtsAiKey === apiKey) {
-    return cachedTtsAiClient;
-  }
-  cachedTtsAiKey = apiKey;
-  cachedTtsAiClient = new GoogleGenAI({
-    apiKey,
-    apiVersion: 'v1beta',
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
-  return cachedTtsAiClient;
 }
 
 export interface AdCopyAiInput {
@@ -793,7 +771,7 @@ async function synthesizeSingleBroadcastLine(
     return diskCached;
   }
 
-  const ttsAi = getTtsGeminiClient();
+  const keys = requireGeminiKeys();
   const style =
     lang === 'ko'
       ? 'Poised, warm, intelligent late-30s Korean female narrator, crisp articulation and clear broadcast cadence'
@@ -810,65 +788,73 @@ async function synthesizeSingleBroadcastLine(
 
   let lastError: unknown;
 
-  for (const model of activeModels) {
-    const usesSpeechMetadata = model.startsWith('gemini-3.8-');
-    const partsPayload = usesSpeechMetadata
-      ? [{ text: cleanText, speechMetadata: { style } }]
-      : [{ text: cleanText }];
+  for (const { slot, apiKey } of keys) {
+    const ttsAi = getGeminiClientForKey(apiKey, { apiVersion: 'v1beta' });
+    for (const model of activeModels) {
+      const usesSpeechMetadata = model.startsWith('gemini-3.8-');
+      const partsPayload = usesSpeechMetadata
+        ? [{ text: cleanText, speechMetadata: { style } }]
+        : [{ text: cleanText }];
 
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      try {
-        const response = await ttsAi.models.generateContent({
-          model,
-          contents: [
-            {
-              role: 'user',
-              parts: partsPayload as never,
-            },
-          ],
-          config: {
-            responseModalities: ['AUDIO'],
-            speechConfig: {
-              voiceConfig: {
-                prebuiltVoiceConfig: { voiceName },
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        try {
+          const response = await ttsAi.models.generateContent({
+            model,
+            contents: [
+              {
+                role: 'user',
+                parts: partsPayload as never,
+              },
+            ],
+            config: {
+              responseModalities: ['AUDIO'],
+              speechConfig: {
+                voiceConfig: {
+                  prebuiltVoiceConfig: { voiceName },
+                },
               },
             },
-          },
-        });
+          });
 
-        const inlinePart =
-          response.candidates?.[0]?.content?.parts?.[0]?.inlineData;
-        const audioBase64 = inlinePart?.data;
-        const mimeType = inlinePart?.mimeType || 'audio/wav';
+          const inlinePart =
+            response.candidates?.[0]?.content?.parts?.[0]?.inlineData;
+          const audioBase64 = inlinePart?.data;
+          const mimeType = inlinePart?.mimeType || 'audio/wav';
 
-        if (!audioBase64) {
-          throw new Error('내레이션 음성을 생성하지 못했습니다.');
-        }
+          if (!audioBase64) {
+            throw new Error('내레이션 음성을 생성하지 못했습니다.');
+          }
 
-        const entry = {
-          audioBase64,
-          mimeType,
-          expiresAt: Date.now() + TTS_CACHE_TTL_MS,
-        };
-        if (ttsSegmentCache.size >= 60) {
-          const oldest = ttsSegmentCache.keys().next().value;
-          if (oldest) ttsSegmentCache.delete(oldest);
-        }
-        ttsSegmentCache.set(key, entry);
-        writeTtsDiskCache(key, entry);
+          const entry = {
+            audioBase64,
+            mimeType,
+            expiresAt: Date.now() + TTS_CACHE_TTL_MS,
+          };
+          if (ttsSegmentCache.size >= 60) {
+            const oldest = ttsSegmentCache.keys().next().value;
+            if (oldest) ttsSegmentCache.delete(oldest);
+          }
+          ttsSegmentCache.set(key, entry);
+          writeTtsDiskCache(key, entry);
 
-        return { audioBase64, mimeType };
-      } catch (err) {
-        lastError = err;
-        if (isQuotaError(err)) {
-          ttsModelCooldownUntil.set(model, Date.now() + PRIMARY_QUOTA_COOLDOWN_MS);
-          break; // Immediately fall back to next TTS model
+          return { audioBase64, mimeType };
+        } catch (err) {
+          lastError = err;
+          if (isQuotaError(err)) {
+            if (slot === 'primary') {
+              ttsModelCooldownUntil.set(
+                model,
+                Date.now() + PRIMARY_QUOTA_COOLDOWN_MS
+              );
+            }
+            break; // Immediately fall back to next TTS model or backup key
+          }
+          if (isTransientError(err) && attempt === 0) {
+            await sleep(450);
+            continue;
+          }
+          break;
         }
-        if (isTransientError(err) && attempt === 0) {
-          await sleep(450);
-          continue;
-        }
-        break;
       }
     }
   }
@@ -1146,7 +1132,8 @@ export async function transcribeAdVideoToVttWithAi(input: {
 }): Promise<string> {
   try {
     if (input.audioBase64 && input.mimeType) {
-      const ai = getGeminiClient();
+      const keys = requireGeminiKeys();
+      const ai = getGeminiClientForKey(keys[0].apiKey);
       try {
         const transcriptRes = await ai.models.generateContent({
           model: 'gemini-3.5-transcribe',
@@ -1267,4 +1254,370 @@ export async function transcribeAdVideoToVttWithAi(input: {
   }
 }
 
+export interface AiSearchHeadlineInput {
+  id: string;
+  category: string;
+  press: string;
+  title: string;
+}
 
+export interface AiSearchInput {
+  query: string;
+  targetLang?: string;
+  headlines?: AiSearchHeadlineInput[];
+}
+
+export interface AiSearchSourceCitation {
+  url: string;
+  title?: string;
+}
+
+export interface AiSearchOutput {
+  query: string;
+  correctedQuery: string | null;
+  correctionReason: string | null;
+  answer: string;
+  matchedDomains: string[];
+  matchedArticleIds: string[];
+  relatedKeywords: string[];
+  sources: AiSearchSourceCitation[];
+  generatedAt: string;
+  cacheHit?: boolean;
+}
+
+const AI_SEARCH_CACHE_TTL_MS = 30 * 60 * 1000;
+const aiSearchCache = new Map<
+  string,
+  { data: AiSearchOutput; expiresAt: number }
+>();
+const aiSearchInFlight = new Map<string, Promise<AiSearchOutput>>();
+
+const SEARCH_LANGUAGE_NAMES: Record<string, string> = {
+  ko: '한국어 (Korean)',
+  en: 'English',
+  ja: '日本語 (Japanese)',
+  zh: '中文 (Chinese)',
+  es: 'Español (Spanish)',
+  fr: 'Français (French)',
+  de: 'Deutsch (German)',
+  vi: 'Tiếng Việt (Vietnamese)',
+};
+
+function sanitizeCitationUrl(rawUrl: string | undefined): string | null {
+  if (!rawUrl) return null;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null;
+    }
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+function parseLabeledSearchResponse(
+  rawText: string,
+  validHeadlineIds: Set<string>
+): Omit<AiSearchOutput, 'query' | 'sources' | 'generatedAt'> {
+  const cleaned = rawText.replace(/\r\n/g, '\n').trim();
+  const lines = cleaned.split('\n');
+
+  const buckets: Record<string, string[]> = {
+    CORRECTED_QUERY: [],
+    CORRECTION_REASON: [],
+    ANSWER: [],
+    MATCHED_DOMAINS: [],
+    MATCHED_ARTICLE_IDS: [],
+    RELATED_KEYWORDS: [],
+  };
+
+  let currentKey: keyof typeof buckets | null = null;
+  const tagRegex =
+    /^(?:\*\*|[-*]\s*)*(CORRECTED_QUERY|CORRECTION_REASON|ANSWER|MATCHED_DOMAINS|MATCHED_ARTICLE_IDS|RELATED_KEYWORDS)(?:\*\*)?\s*:\s*(.*)$/i;
+
+  for (const line of lines) {
+    const match = line.trim().match(tagRegex);
+    if (match) {
+      currentKey = match[1].toUpperCase() as keyof typeof buckets;
+      const remainder = match[2].replace(/^\*\*\s*/, '').trim();
+      if (remainder) buckets[currentKey].push(remainder);
+    } else if (currentKey) {
+      const trimmedLine = line.trim();
+      if (trimmedLine) buckets[currentKey].push(trimmedLine);
+    }
+  }
+
+  const normalizeNone = (val: string): string | null => {
+    const stripMd = val.replace(/^`+|`+$/g, '').replace(/^\*+|\*+$/g, '').trim();
+    if (!stripMd || /^none$/i.test(stripMd) || stripMd === '없음' || stripMd === '-') {
+      return null;
+    }
+    return stripMd;
+  };
+
+  const correctedQuery = normalizeNone(buckets.CORRECTED_QUERY.join(' '));
+  const correctionReason = correctedQuery
+    ? normalizeNone(buckets.CORRECTION_REASON.join(' '))
+    : null;
+
+  const rawAnswer = buckets.ANSWER.join(' ').trim();
+  const answer =
+    normalizeNone(rawAnswer) ||
+    cleaned
+      .replace(tagRegex, '')
+      .slice(0, 600)
+      .trim();
+
+  const rawDomains = normalizeNone(buckets.MATCHED_DOMAINS.join(',')) || '';
+  const matchedDomains = Array.from(
+    new Set(
+      rawDomains
+        .split(/[,\s|]+/)
+        .map((d) =>
+          d
+            .trim()
+            .toLowerCase()
+            .replace(/^https?:\/\//, '')
+            .replace(/^www\./, '')
+            .replace(/\/.*$/, '')
+            .replace(/[.,;:`'"]+$/, '')
+        )
+        .filter((d) => /^[a-z0-9.-]+\.[a-z]{2,}$/.test(d))
+    )
+  ).slice(0, 6);
+
+  const rawArticleIds = normalizeNone(buckets.MATCHED_ARTICLE_IDS.join(',')) || '';
+  const matchedArticleIds = Array.from(
+    new Set(
+      rawArticleIds
+        .split(/[,\s|]+/)
+        .map((id) => id.trim().replace(/[`'"]/g, ''))
+        .filter((id) => id && validHeadlineIds.has(id))
+    )
+  ).slice(0, 5);
+
+  const rawKeywords = normalizeNone(buckets.RELATED_KEYWORDS.join('|')) || '';
+  const relatedKeywords = Array.from(
+    new Set(
+      rawKeywords
+        .split(/[|,\n]+/)
+        .map((k) => k.replace(/^#+/, '').trim().slice(0, 28))
+        .filter((k) => k && !/^none$/i.test(k))
+    )
+  ).slice(0, 4);
+
+  return {
+    correctedQuery: correctedQuery ? correctedQuery.slice(0, 80) : null,
+    correctionReason: correctionReason ? correctionReason.slice(0, 180) : null,
+    answer: answer.slice(0, 800),
+    matchedDomains,
+    matchedArticleIds,
+    relatedKeywords,
+  };
+}
+
+function buildAiSearchCacheKey(input: AiSearchInput): {
+  query: string;
+  targetLang: string;
+  headlines: AiSearchHeadlineInput[];
+  cacheKey: string;
+} {
+  const query = input.query.trim().slice(0, 160);
+  const targetLang = (input.targetLang || 'ko').trim().toLowerCase();
+  const headlines = (input.headlines || []).slice(0, 20);
+  const headlineSignature = headlines
+    .slice(0, 6)
+    .map((h) => h.id)
+    .join(',');
+
+  const cacheKey = crypto
+    .createHash('sha256')
+    .update(`${targetLang}|${query.toLowerCase()}|${headlineSignature}`)
+    .digest('hex')
+    .slice(0, 24);
+
+  return { query, targetLang, headlines, cacheKey };
+}
+
+export function peekAiSearchCache(input: AiSearchInput): AiSearchOutput | null {
+  const { cacheKey } = buildAiSearchCacheKey(input);
+  const cached = aiSearchCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return { ...cached.data, cacheHit: true };
+  }
+  return null;
+}
+
+export async function searchWithAi(
+  input: AiSearchInput
+): Promise<AiSearchOutput> {
+  const { query, targetLang, headlines, cacheKey } =
+    buildAiSearchCacheKey(input);
+  if (!query) {
+    throw new Error('검색어를 입력해 주세요.');
+  }
+
+  const langLabel = SEARCH_LANGUAGE_NAMES[targetLang] || '한국어 (Korean)';
+
+  const now = Date.now();
+  const cached = aiSearchCache.get(cacheKey);
+  if (cached && cached.expiresAt > now) {
+    return { ...cached.data, cacheHit: true };
+  }
+
+  const existingTask = aiSearchInFlight.get(cacheKey);
+  if (existingTask) {
+    return existingTask;
+  }
+
+  const task = (async (): Promise<AiSearchOutput> => {
+    try {
+      const keys = requireGeminiKeys();
+      const validHeadlineIds = new Set(headlines.map((h) => h.id));
+      const headlinesBlock =
+        headlines.length > 0
+          ? headlines
+              .map((h) => `- [${h.id}] (${h.category} · ${h.press}) ${h.title}`)
+              .join('\n')
+          : '(현재 로드된 실시간 헤드라인 없음)';
+
+      const systemInstruction =
+        `You are the AI smart search assistant for HNewsChart (H뉴스차트), a Korean & global news portal directory.\n` +
+        `- Respond ONLY using the 6 labeled lines specified below.\n` +
+        `- Always write ANSWER, CORRECTION_REASON, and RELATED_KEYWORDS in ${langLabel}.\n` +
+        `- If the query has a likely typo or spelling confusion (e.g., "NEVER" instead of "NAVER", "yosun" instead of "조선일보", Korean/English QWERTY typo), provide CORRECTED_QUERY and a brief CORRECTION_REASON.\n` +
+        `- Use Google Search grounding to verify recent news, companies, portals, or media domains.\n` +
+        `- Never copy third-party full article bodies or long verbatim quotes; write concise factual summaries.`;
+
+      const promptText =
+        `User Search Query: "${query}"\n\n` +
+        `Live HNewsChart Headlines:\n${headlinesBlock}\n\n` +
+        `Output strictly in this labeled format:\n` +
+        `CORRECTED_QUERY: <single corrected keyword/brand if typo/ambiguity detected, otherwise NONE>\n` +
+        `CORRECTION_REASON: <1 short sentence in ${langLabel} explaining the suggestion, otherwise NONE>\n` +
+        `ANSWER: <2-4 concise, factual, grounded sentences in ${langLabel} addressing the query>\n` +
+        `MATCHED_DOMAINS: <comma-separated official media/portal domains such as yna.co.kr, chosun.com, mk.co.kr, reuters.com, naver.com if relevant, otherwise NONE>\n` +
+        `MATCHED_ARTICLE_IDS: <comma-separated matching IDs from Live HNewsChart Headlines above if relevant, otherwise NONE>\n` +
+        `RELATED_KEYWORDS: <3 to 4 concise follow-up search keywords in ${langLabel} separated by |>`;
+
+      const candidateModels =
+        Date.now() < primaryQuotaCooldownUntil
+          ? [FALLBACK_MODEL_ID, MODEL_ID]
+          : [MODEL_ID, FALLBACK_MODEL_ID];
+
+      let lastError: unknown;
+      let rawText = '';
+      const sourcesByUrl = new Map<string, AiSearchSourceCitation>();
+
+      outer: for (const { slot, apiKey } of keys) {
+        const ai = getGeminiClientForKey(apiKey);
+        for (const model of candidateModels) {
+          for (let attempt = 0; attempt < 2; attempt += 1) {
+            try {
+              const interaction = await ai.interactions.create(
+                {
+                  model,
+                  input: promptText,
+                  system_instruction: systemInstruction,
+                  tools: [{ type: 'google_search' }],
+                  store: false,
+                },
+                {
+                  timeout_ms: 25000,
+                  retries: { strategy: 'none' },
+                }
+              );
+
+              rawText = (interaction.output_text || '').trim();
+
+              for (const step of interaction.steps ?? []) {
+                if (step.type === 'model_output') {
+                  for (const block of step.content ?? []) {
+                    if (block.type === 'text') {
+                      if (!rawText && block.text) {
+                        rawText = block.text.trim();
+                      }
+                      for (const ann of block.annotations ?? []) {
+                        if (ann.type === 'url_citation' && ann.url) {
+                          const cleanUrl = sanitizeCitationUrl(ann.url);
+                          if (cleanUrl && !sourcesByUrl.has(cleanUrl)) {
+                            sourcesByUrl.set(cleanUrl, {
+                              url: cleanUrl,
+                              title: ann.title?.trim() || undefined,
+                            });
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+
+              if (rawText) {
+                break outer;
+              }
+            } catch (err) {
+              lastError = err;
+              if (isQuotaError(err)) {
+                if (slot === 'primary' && model === MODEL_ID) {
+                  primaryQuotaCooldownUntil =
+                    Date.now() + PRIMARY_QUOTA_COOLDOWN_MS;
+                }
+                break;
+              }
+              if (isKeyAuthError(err)) {
+                break;
+              }
+              if (isTransientError(err) && attempt === 0) {
+                await sleep(450);
+                continue;
+              }
+              throw err;
+            }
+          }
+        }
+      }
+
+      if (!rawText) {
+        if (lastError) throw lastError;
+        throw new Error('AI 검색 응답이 비어 있습니다.');
+      }
+
+      const parsed = parseLabeledSearchResponse(rawText, validHeadlineIds);
+      if (!parsed.answer) {
+        throw new Error('AI 검색 요약 결과를 생성하지 못했습니다.');
+      }
+
+      const output: AiSearchOutput = {
+        query,
+        ...parsed,
+        sources: Array.from(sourcesByUrl.values()).slice(0, 6),
+        generatedAt: new Date().toISOString(),
+      };
+
+      if (aiSearchCache.size >= 150) {
+        const oldestKey = aiSearchCache.keys().next().value;
+        if (oldestKey) aiSearchCache.delete(oldestKey);
+      }
+      aiSearchCache.set(cacheKey, {
+        data: output,
+        expiresAt: Date.now() + AI_SEARCH_CACHE_TTL_MS,
+      });
+
+      return output;
+    } catch (err) {
+      throw formatGeminiError(
+        err,
+        'AI 스마트 검색 중 오류가 발생했습니다. 잠시 후 다시 시도해 주세요.'
+      );
+    }
+  })();
+
+  aiSearchInFlight.set(cacheKey, task);
+  try {
+    return await task;
+  } finally {
+    aiSearchInFlight.delete(cacheKey);
+  }
+}

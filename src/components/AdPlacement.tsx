@@ -28,6 +28,7 @@ import type { PublicAdRecord } from './AdUploadModal';
 interface AdPlacementProps {
   slotId?: string;
   variant?: 'horizontal' | 'inline';
+  compact?: boolean;
   refreshKey?: number;
   onOpenPartnerInfo: () => void;
   onOpenAdUpload: () => void;
@@ -108,6 +109,7 @@ function sanitizeYouTubeId(raw?: string): string | undefined {
 export function AdPlacement({
   slotId = '',
   variant = 'horizontal',
+  compact = false,
   refreshKey = 0,
   onOpenPartnerInfo,
   onOpenAdUpload,
@@ -497,6 +499,108 @@ export function AdPlacement({
       }
     };
 
+    if (compact) {
+      const thumbSrc =
+        safeImage ||
+        (safeYoutubeId
+          ? `https://img.youtube.com/vi/${safeYoutubeId}/hqdefault.jpg`
+          : undefined);
+
+      return (
+        <aside
+          aria-label={t.adAriaLabel}
+          className="my-0 overflow-hidden rounded-xl border border-neutral-200 bg-white"
+        >
+          <div className="flex flex-col items-stretch justify-between gap-2.5 sm:flex-row sm:items-center">
+            <div className="flex min-w-0 flex-1 items-center gap-3">
+              {thumbSrc ? (
+                safeLink ? (
+                  <a
+                    href={safeLink}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="relative h-[64px] w-24 shrink-0 overflow-hidden border-r border-neutral-100 bg-neutral-100 sm:w-32"
+                  >
+                    <img
+                      src={thumbSrc}
+                      alt={displayTitle}
+                      className="h-full w-full object-cover"
+                    />
+                    <span className="absolute top-1.5 left-1.5 rounded border border-neutral-200 bg-white/95 px-1.5 py-0.5 text-[9px] font-bold tracking-wider text-neutral-700">
+                      AD
+                    </span>
+                  </a>
+                ) : (
+                  <div className="relative h-[64px] w-24 shrink-0 overflow-hidden border-r border-neutral-100 bg-neutral-100 sm:w-32">
+                    <img
+                      src={thumbSrc}
+                      alt={displayTitle}
+                      className="h-full w-full object-cover"
+                    />
+                    <span className="absolute top-1.5 left-1.5 rounded border border-neutral-200 bg-white/95 px-1.5 py-0.5 text-[9px] font-bold tracking-wider text-neutral-700">
+                      AD
+                    </span>
+                  </div>
+                )
+              ) : (
+                <div className="ml-3 flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-[#E8F0FE] text-[#1A73E8]">
+                  <Megaphone className="h-4 w-4" aria-hidden="true" />
+                </div>
+              )}
+
+              <div className={`min-w-0 flex-1 py-2 ${thumbSrc ? 'pr-2' : ''}`}>
+                <div className="flex items-center gap-1.5 text-[11px] text-neutral-500">
+                  <span className="rounded bg-neutral-100 px-1.5 py-0.5 text-[10px] font-bold tracking-wider text-neutral-700">
+                    AD
+                  </span>
+                  <span className="truncate font-medium text-neutral-600">
+                    {displayAdvertiser}
+                  </span>
+                  {badgeLabel && (
+                    <span className="hidden text-neutral-400 sm:inline">
+                      · {badgeLabel}
+                    </span>
+                  )}
+                </div>
+                <p className="mt-0.5 truncate text-xs font-bold text-neutral-900 sm:text-sm">
+                  {displayTitle}
+                </p>
+                {displayDescription && (
+                  <p className="truncate text-[11px] text-neutral-500">
+                    {displayDescription}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <div className="flex shrink-0 items-center gap-2 px-3 pb-2.5 sm:py-2 sm:pr-4">
+              {safeLink && (
+                <a
+                  href={safeLink}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex min-h-[34px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-[#1A73E8] px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#1557B0] focus-visible:outline-2 focus-visible:outline-[#1A73E8]"
+                >
+                  <span>{displayCta}</span>
+                  <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                </a>
+              )}
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={onOpenAdUpload}
+                  className="inline-flex min-h-[34px] shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-neutral-700 transition-colors hover:border-[#4285F4] hover:text-[#1A73E8]"
+                >
+                  <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{t.adEditCta}</span>
+                </button>
+              )}
+            </div>
+          </div>
+        </aside>
+      );
+    }
+
     return (
       <aside
         aria-label={t.adAriaLabel}
@@ -819,8 +923,12 @@ export function AdPlacement({
   if (hasRealAdSense) {
     return (
       <aside
-        aria-label="광고"
-        className="my-8 overflow-hidden rounded-xl border border-neutral-200 bg-white p-3 text-center"
+        aria-label={t.adAriaLabel}
+        className={
+          compact
+            ? 'my-0 overflow-hidden rounded-xl border border-neutral-200 bg-white px-3 py-2 text-center'
+            : 'my-8 overflow-hidden rounded-xl border border-neutral-200 bg-white p-3 text-center'
+        }
       >
         <div className="mb-1 flex items-center justify-between px-1 text-[11px] font-medium tracking-wider text-neutral-400">
           <span>AD</span>
@@ -836,12 +944,57 @@ export function AdPlacement({
         </div>
         <ins
           ref={adRef}
-          className="adsbygoogle block min-h-[90px] w-full"
+          className={
+            compact
+              ? 'adsbygoogle block min-h-[60px] max-h-[90px] w-full'
+              : 'adsbygoogle block min-h-[90px] w-full'
+          }
           data-ad-client={ADSENSE_CLIENT_ID}
           data-ad-slot={resolvedSlotId}
           data-ad-format={variant === 'horizontal' ? 'horizontal' : 'auto'}
           data-full-width-responsive="true"
         />
+      </aside>
+    );
+  }
+
+  if (compact) {
+    return (
+      <aside
+        aria-label={t.adAriaLabel}
+        className="my-0 flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-dashed border-neutral-300 bg-white/95 px-4 py-2.5"
+      >
+        <div className="flex min-w-0 flex-1 items-center gap-2.5">
+          <span className="inline-flex shrink-0 items-center gap-1 rounded border border-[#4285F4]/30 bg-[#E8F0FE] px-2 py-0.5 text-[10px] font-bold tracking-wider text-[#1A73E8]">
+            AD
+          </span>
+          <p className="truncate text-xs font-medium text-neutral-700 sm:text-[13px]">
+            <span className="font-semibold text-neutral-900">{t.adSlotBadge}</span>
+            <span aria-hidden="true" className="mx-1.5 text-neutral-300">
+              ·
+            </span>
+            <span>{t.adSlotDesc}</span>
+          </p>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            onClick={onOpenAdUpload}
+            className="inline-flex min-h-[32px] shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-[#4285F4]/40 bg-[#E8F0FE]/70 px-3 py-1 text-xs font-semibold text-[#1A73E8] transition-colors hover:border-[#4285F4] hover:bg-[#E8F0FE] focus-visible:outline-2 focus-visible:outline-[#1A73E8]"
+          >
+            <Upload className="h-3 w-3" aria-hidden="true" />
+            <span>{t.adUploadCta}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenPartnerInfo}
+            className="min-h-[32px] shrink-0 whitespace-nowrap rounded-lg border border-neutral-200 bg-white px-3 py-1 text-xs font-semibold text-neutral-700 transition-colors hover:border-[#4285F4] hover:text-[#1A73E8] focus-visible:outline-2 focus-visible:outline-[#1A73E8]"
+          >
+            {t.adSlotCta}
+          </button>
+        </div>
       </aside>
     );
   }

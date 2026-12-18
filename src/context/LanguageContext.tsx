@@ -63,10 +63,19 @@ function isSupportedLanguage(val: string | null): val is SupportedLanguage {
 export function LanguageProvider({ children }: { children: ReactNode }) {
   const [lang, setLangState] = useState<SupportedLanguage>(() => {
     try {
+      const urlLang = new URLSearchParams(window.location.search).get('lang');
+      if (isSupportedLanguage(urlLang)) {
+        try {
+          localStorage.setItem(LANG_STORAGE_KEY, urlLang);
+        } catch {
+          // Ignore storage write errors
+        }
+        return urlLang;
+      }
       const saved = localStorage.getItem(LANG_STORAGE_KEY);
       if (isSupportedLanguage(saved)) return saved;
     } catch {
-      // Ignore storage read errors
+      // Ignore storage/URL read errors
     }
     return 'ko';
   });
@@ -87,11 +96,39 @@ export function LanguageProvider({ children }: { children: ReactNode }) {
     } catch {
       // Ignore storage write errors
     }
+    try {
+      if (window.location.pathname === '/') {
+        const params = new URLSearchParams(window.location.search);
+        if (nextLang === 'ko') {
+          params.delete('lang');
+        } else {
+          params.set('lang', nextLang);
+        }
+        const nextSearch = params.toString();
+        const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
+        window.history.replaceState({}, '', nextUrl);
+      }
+    } catch {
+      // Ignore history API errors
+    }
   }, []);
 
   useEffect(() => {
     document.documentElement.lang = lang;
     document.title = `H${UI_MESSAGES[lang].brandSuffix}`;
+    try {
+      const canonical = document.querySelector('link[rel="canonical"]');
+      if (canonical) {
+        canonical.setAttribute(
+          'href',
+          lang === 'ko'
+            ? 'https://hnewschart.com/'
+            : `https://hnewschart.com/?lang=${lang}`
+        );
+      }
+    } catch {
+      // Ignore DOM query errors
+    }
   }, [lang]);
 
   const clearTranslateError = useCallback(() => {

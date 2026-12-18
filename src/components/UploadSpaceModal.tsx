@@ -1,20 +1,24 @@
-import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
+import { ChangeEvent, DragEvent, FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
   Cloud,
+  Download,
   ExternalLink,
   Eye,
   EyeOff,
   FileText,
+  Film,
   Globe,
   Image as ImageIcon,
   Layers,
   Link2,
   LogIn,
+  Music,
   ShieldCheck,
   Sparkles,
   Trash2,
+  Upload,
   X,
   Youtube,
 } from 'lucide-react';
@@ -38,7 +42,42 @@ interface UploadSpaceModalProps {
   onOpenIpPolicy?: () => void;
 }
 
-const SLOT_NUMBERS = Array.from({ length: 20 }, (_, idx) => idx + 1);
+const SLOT_NUMBERS = Array.from({ length: 10 }, (_, idx) => idx + 1);
+const UPLOAD_CHUNK_BYTES = 2 * 1024 * 1024; // 2 MB chunks
+const MAX_UPLOAD_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MB
+const MAX_UPLOAD_FILE_BYTES = 50 * 1024 * 1024; // 50 MB
+const UPLOAD_ACCEPT_ATTR =
+  '.png,.jpg,.jpeg,.webp,.gif,.mp4,.m4v,.webm,.mov,.mp3,.wav,.m4a,.ogg,.pdf,.txt,.csv,.md,.json,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.hwp,.hwpx,.zip,image/*,video/*,audio/*,application/pdf';
+const IMAGE_ACCEPT_ATTR = '.png,.jpg,.jpeg,.webp,.gif,image/png,image/jpeg,image/webp,image/gif';
+const LOCAL_MEDIA_PREFIX = '/api/upload-space/media/';
+const LOCAL_MEDIA_REGEX = /^\/api\/upload-space\/media\/([a-zA-Z0-9_-]+\.[a-z0-9]+)$/;
+const BLOCKED_SCRIPT_EXT_REGEX =
+  /\.(html|htm|xhtml|svg|js|mjs|cjs|ts|exe|dll|bat|cmd|sh|ps1|php|asp|aspx|jsp)$/i;
+
+function createUploadId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `us_${crypto.randomUUID().replace(/[^a-zA-Z0-9_-]/g, '')}`;
+  }
+  return `us_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function formatFileSize(bytes?: number): string {
+  if (!bytes || !Number.isFinite(bytes) || bytes <= 0) return '';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function isSafeSlotMediaUrl(url: string): boolean {
+  const trimmed = url.trim();
+  if (!trimmed) return false;
+  return /^https?:\/\//i.test(trimmed) || LOCAL_MEDIA_REGEX.test(trimmed);
+}
+
+function extractLocalMediaFileName(url: string): string {
+  const match = url.trim().match(LOCAL_MEDIA_REGEX);
+  return match ? match[1] : '';
+}
 
 function formatUploadSlotError(err: unknown, fallback: string): string {
   if (!(err instanceof Error)) return fallback;
@@ -125,9 +164,16 @@ export function UploadSpaceModal({
   const [imageUrl, setImageUrl] = useState('');
   const [youtubeInput, setYoutubeInput] = useState('');
   const [linkUrl, setLinkUrl] = useState('');
+  const [fileUrl, setFileUrl] = useState('');
+  const [fileName, setFileName] = useState('');
+  const [fileMimeType, setFileMimeType] = useState('');
+  const [fileSizeBytes, setFileSizeBytes] = useState(0);
   const [published, setPublished] = useState(true);
   const [rightsConfirmed, setRightsConfirmed] = useState(false);
 
+  const [isUploadingFile, setIsUploadingFile] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState(0);
+  const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
   const [isInspectingUrl, setIsInspectingUrl] = useState(false);
@@ -135,6 +181,8 @@ export function UploadSpaceModal({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const onCloseRef = useRef(onClose);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const imageFileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     onCloseRef.current = onClose;
@@ -160,6 +208,14 @@ export function UploadSpaceModal({
             : ''
         );
         setLinkUrl(existing.linkUrl);
+        setFileUrl(existing.mediaType === 'file' ? existing.fileUrl || '' : '');
+        setFileName(existing.mediaType === 'file' ? existing.fileName || '' : '');
+        setFileMimeType(
+          existing.mediaType === 'file' ? existing.fileMimeType || '' : ''
+        );
+        setFileSizeBytes(
+          existing.mediaType === 'file' ? existing.fileSizeBytes || 0 : 0
+        );
         setPublished(existing.published);
         setRightsConfirmed(existing.rightsConfirmed);
       } else {
@@ -171,9 +227,15 @@ export function UploadSpaceModal({
         setImageUrl('');
         setYoutubeInput('');
         setLinkUrl('');
+        setFileUrl('');
+        setFileName('');
+        setFileMimeType('');
+        setFileSizeBytes(0);
         setPublished(true);
         setRightsConfirmed(false);
       }
+      setUploadProgress(0);
+      setIsDraggingFile(false);
       setImagePreviewError(false);
       setErrorMsg(null);
       setSuccessMsg(null);
@@ -219,7 +281,7 @@ export function UploadSpaceModal({
   useEffect(() => {
     if (!isOpen) return;
     const clampedInitial = Math.min(
-      20,
+      10,
       Math.max(1, Math.trunc(initialSlotNumber || 1))
     );
     setSelectedSlot(clampedInitial);
@@ -258,6 +320,20 @@ export function UploadSpaceModal({
     (s) => s.published
   ).length;
 
+  const deleteLocalMediaIfUnused = async (mediaUrl: string) => {
+    const localName = extractLocalMediaFileName(mediaUrl);
+    if (!localName || !user) return;
+    try {
+      const idToken = await user.getIdToken();
+      await fetch(`/api/upload-space/media/${encodeURIComponent(localName)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${idToken}` },
+      });
+    } catch {
+      // Non-fatal cleanup
+    }
+  };
+
   const markDefaultSlot1Dismissed = async () => {
     if (!user) return;
     try {
@@ -273,6 +349,226 @@ export function UploadSpaceModal({
     } catch {
       // Non-fatal
     }
+  };
+
+  const uploadSlotFile = async (file: File, targetMode: 'file' | 'image' = 'file') => {
+    if (!user || isUploadingFile) return;
+    setErrorMsg(null);
+    setSuccessMsg(null);
+
+    if (file.size <= 0) {
+      setErrorMsg('빈 파일은 업로드할 수 없습니다.');
+      return;
+    }
+    if (BLOCKED_SCRIPT_EXT_REGEX.test(file.name)) {
+      setErrorMsg('보안상 HTML, SVG, 실행 파일 등은 업로드할 수 없습니다.');
+      return;
+    }
+
+    const isImageFile =
+      targetMode === 'image' ||
+      file.type.toLowerCase().startsWith('image/') ||
+      /\.(png|jpg|jpeg|webp|gif)$/i.test(file.name);
+    if (isImageFile && file.size > MAX_UPLOAD_IMAGE_BYTES) {
+      setErrorMsg('이미지 파일은 10MB 이하만 업로드할 수 있습니다.');
+      return;
+    }
+    if (file.size > MAX_UPLOAD_FILE_BYTES) {
+      setErrorMsg('첨부 파일 크기는 최대 50MB까지만 업로드할 수 있습니다.');
+      return;
+    }
+
+    setIsUploadingFile(true);
+    setUploadProgress(0);
+    try {
+      const idToken = await user.getIdToken();
+      const uploadId = createUploadId();
+      const totalChunks = Math.max(
+        1,
+        Math.ceil(file.size / UPLOAD_CHUNK_BYTES)
+      );
+      let finalResult:
+        | {
+            done?: boolean;
+            fileKind?: 'image' | 'video' | 'audio' | 'document';
+            storedFileName?: string;
+            originalFileName?: string;
+            publicUrl?: string;
+            mimeType?: string;
+            fileSizeBytes?: number;
+          }
+        | undefined;
+
+      for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex += 1) {
+        const start = chunkIndex * UPLOAD_CHUNK_BYTES;
+        const end = Math.min(file.size, start + UPLOAD_CHUNK_BYTES);
+        const slice = file.slice(start, end);
+
+        const chunkResp = await new Promise<{
+          ok?: boolean;
+          done?: boolean;
+          fileKind?: 'image' | 'video' | 'audio' | 'document';
+          storedFileName?: string;
+          originalFileName?: string;
+          publicUrl?: string;
+          mimeType?: string;
+          fileSizeBytes?: number;
+          error?: string;
+        }>((resolve, reject) => {
+          const xhr = new XMLHttpRequest();
+          xhr.open('POST', '/api/upload-space/upload-chunk');
+          xhr.setRequestHeader('Authorization', `Bearer ${idToken}`);
+          xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+          xhr.setRequestHeader('x-upload-id', uploadId);
+          xhr.setRequestHeader('x-chunk-index', String(chunkIndex));
+          xhr.setRequestHeader('x-total-chunks', String(totalChunks));
+          xhr.setRequestHeader(
+            'x-media-mime',
+            file.type || 'application/octet-stream'
+          );
+          xhr.setRequestHeader(
+            'x-file-name',
+            encodeURIComponent(file.name.slice(0, 180))
+          );
+
+          xhr.upload.onprogress = (evt) => {
+            if (evt.lengthComputable && evt.total > 0) {
+              const overall = Math.min(
+                99,
+                Math.round(
+                  ((chunkIndex + evt.loaded / evt.total) / totalChunks) * 100
+                )
+              );
+              setUploadProgress(overall);
+            }
+          };
+
+          xhr.onload = () => {
+            let parsed: { error?: string } = {};
+            try {
+              parsed = JSON.parse(xhr.responseText || '{}') as {
+                error?: string;
+              };
+            } catch {
+              // Non-JSON error response
+            }
+            if (xhr.status >= 200 && xhr.status < 300) {
+              resolve(parsed);
+            } else {
+              reject(
+                new Error(
+                  parsed.error ||
+                    (xhr.status === 413
+                      ? '업로드 파일이 서버 허용 용량을 초과했습니다.'
+                      : `파일 업로드 실패 (HTTP ${xhr.status})`)
+                )
+              );
+            }
+          };
+          xhr.onerror = () => {
+            reject(new Error('네트워크 오류로 파일 업로드에 실패했습니다.'));
+          };
+          xhr.send(slice);
+        });
+
+        if (chunkResp.done) {
+          finalResult = chunkResp;
+        }
+      }
+
+      if (!finalResult?.publicUrl) {
+        throw new Error('파일 업로드 응답을 확인하지 못했습니다.');
+      }
+
+      if (targetMode === 'image') {
+        if (finalResult.fileKind !== 'image') {
+          await deleteLocalMediaIfUnused(finalResult.publicUrl);
+          throw new Error(
+            '이미지 URL 모드에서는 PNG, JPG, WebP, GIF 파일만 업로드할 수 있습니다.'
+          );
+        }
+        if (
+          imageUrl &&
+          imageUrl.startsWith(LOCAL_MEDIA_PREFIX) &&
+          imageUrl !== currentSlotRecord?.imageUrl
+        ) {
+          void deleteLocalMediaIfUnused(imageUrl);
+        }
+        setImagePreviewError(false);
+        setImageUrl(finalResult.publicUrl);
+        setSuccessMsg(
+          '이미지 파일이 업로드되었습니다. 아래 저장 버튼을 누르면 슬롯에 반영됩니다.'
+        );
+      } else {
+        if (
+          fileUrl &&
+          fileUrl.startsWith(LOCAL_MEDIA_PREFIX) &&
+          fileUrl !== currentSlotRecord?.fileUrl
+        ) {
+          void deleteLocalMediaIfUnused(fileUrl);
+        }
+        setFileUrl(finalResult.publicUrl);
+        setFileName(finalResult.originalFileName || file.name);
+        setFileMimeType(
+          finalResult.mimeType || file.type || 'application/octet-stream'
+        );
+        setFileSizeBytes(finalResult.fileSizeBytes || file.size);
+        setImagePreviewError(false);
+        if (!title.trim()) {
+          const autoTitle = file.name.replace(/\.[^/.]+$/, '').trim().slice(0, 160);
+          if (autoTitle) setTitle(autoTitle);
+        }
+        setSuccessMsg(
+          '파일 업로드가 완료되었습니다. 아래 저장 버튼을 누르면 슬롯에 반영됩니다.'
+        );
+      }
+      setUploadProgress(100);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : '파일 업로드 중 오류가 발생했습니다.'
+      );
+      setUploadProgress(0);
+    } finally {
+      setIsUploadingFile(false);
+    }
+  };
+
+  const handleFileInputChange = (
+    e: ChangeEvent<HTMLInputElement>,
+    targetMode: 'file' | 'image'
+  ) => {
+    const selected = e.target.files?.[0];
+    e.target.value = '';
+    if (selected) {
+      void uploadSlotFile(selected, targetMode);
+    }
+  };
+
+  const handleDropZoneDrop = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setIsDraggingFile(false);
+    const dropped = e.dataTransfer.files?.[0];
+    if (dropped) {
+      void uploadSlotFile(dropped, 'file');
+    }
+  };
+
+  const handleRemoveUploadedFile = () => {
+    if (
+      fileUrl &&
+      fileUrl.startsWith(LOCAL_MEDIA_PREFIX) &&
+      fileUrl !== currentSlotRecord?.fileUrl
+    ) {
+      void deleteLocalMediaIfUnused(fileUrl);
+    }
+    setFileUrl('');
+    setFileName('');
+    setFileMimeType('');
+    setFileSizeBytes(0);
+    setUploadProgress(0);
+    setImagePreviewError(false);
   };
 
   const handleInspectEmbedUrl = async () => {
@@ -312,7 +608,10 @@ export function UploadSpaceModal({
         setImageUrl(data.imageUrl);
       }
       if (data.linkUrl) setLinkUrl(data.linkUrl);
-      setSuccessMsg('웹페이지 제목·설명·아이콘 정보를 자동으로 불러왔습니다.');
+      setRightsConfirmed(false);
+      setSuccessMsg(
+        '웹페이지 정보를 불러왔습니다. 가져온 이미지·설명의 저작권·사용 권한을 확인한 뒤 하단 권리 확인에 체크해 주세요.'
+      );
     } catch (err) {
       setErrorMsg(
         err instanceof Error
@@ -333,8 +632,16 @@ export function UploadSpaceModal({
       setErrorMsg('제목을 입력해 주세요.');
       return;
     }
-    if (mediaType === 'image' && !/^https?:\/\//i.test(imageUrl.trim())) {
-      setErrorMsg('이미지 URL(https:// 또는 http://)을 입력하거나 미디어 첨부를 "텍스트만"으로 선택해 주세요.');
+    if (isUploadingFile) {
+      setErrorMsg('파일 업로드가 완료된 뒤 저장해 주세요.');
+      return;
+    }
+    if (mediaType === 'file' && !isSafeSlotMediaUrl(fileUrl)) {
+      setErrorMsg('업로드할 파일을 먼저 첨부하거나 다른 미디어 형식을 선택해 주세요.');
+      return;
+    }
+    if (mediaType === 'image' && !isSafeSlotMediaUrl(imageUrl)) {
+      setErrorMsg('이미지 URL(https:// 또는 http://)을 입력하거나 이미지 파일을 업로드해 주세요.');
       return;
     }
     if (mediaType === 'youtube' && !parsedYoutubeId) {
@@ -356,6 +663,11 @@ export function UploadSpaceModal({
       return;
     }
 
+    const prevLocalUrls = [
+      currentSlotRecord?.fileUrl || '',
+      currentSlotRecord?.imageUrl || '',
+    ].filter((u) => u.startsWith(LOCAL_MEDIA_PREFIX));
+
     setIsSaving(true);
     try {
       const saved = await saveUploadSlotToFirestore({
@@ -369,9 +681,24 @@ export function UploadSpaceModal({
           mediaType === 'image' || mediaType === 'embed' ? imageUrl.trim() : '',
         youtubeId: mediaType === 'youtube' ? parsedYoutubeId : '',
         linkUrl: linkUrl.trim(),
+        fileUrl: mediaType === 'file' ? fileUrl.trim() : '',
+        fileName: mediaType === 'file' ? fileName.trim() : '',
+        fileMimeType: mediaType === 'file' ? fileMimeType.trim() : '',
+        fileSizeBytes: mediaType === 'file' ? fileSizeBytes : 0,
         rightsConfirmed: true,
         published,
       });
+
+      const activeSavedLocalUrls = new Set(
+        [saved.fileUrl, saved.imageUrl].filter((u) =>
+          u.startsWith(LOCAL_MEDIA_PREFIX)
+        )
+      );
+      for (const oldUrl of prevLocalUrls) {
+        if (!activeSavedLocalUrls.has(oldUrl)) {
+          void deleteLocalMediaIfUnused(oldUrl);
+        }
+      }
 
       if (selectedSlot === 1) {
         await markDefaultSlot1Dismissed();
@@ -399,8 +726,15 @@ export function UploadSpaceModal({
     setIsDeleting(true);
     setErrorMsg(null);
     setSuccessMsg(null);
+    const localUrlsToDelete = [
+      currentSlotRecord.fileUrl || '',
+      currentSlotRecord.imageUrl || '',
+    ].filter((u) => u.startsWith(LOCAL_MEDIA_PREFIX));
     try {
       await deleteUploadSlotFromFirestore(selectedSlot);
+      for (const urlToDelete of localUrlsToDelete) {
+        void deleteLocalMediaIfUnused(urlToDelete);
+      }
       if (selectedSlot === 1) {
         await markDefaultSlot1Dismissed();
       }
@@ -444,10 +778,10 @@ export function UploadSpaceModal({
                 id="upload-space-modal-title"
                 className="text-base font-bold text-neutral-900 sm:text-lg"
               >
-                업로드 스페이스 (1~20번 슬롯 관리)
+                업로드 스페이스 (1~10번 슬롯 관리)
               </h2>
               <p className="text-xs text-neutral-500">
-                자체 제작·권리 확보 콘텐츠를 1~20번 슬롯에 영구 저장·업데이트합니다.
+                자체 제작·권리 확보 콘텐츠를 1~10번 슬롯에 영구 저장·업데이트합니다.
               </p>
             </div>
           </div>
@@ -471,7 +805,7 @@ export function UploadSpaceModal({
                 관리자 로그인이 필요합니다
               </p>
               <p className="mt-1 text-xs text-neutral-600">
-                업로드 스페이스 1~20번 슬롯 편집은 인증된 관리자 계정만 이용할 수 있습니다.
+                업로드 스페이스 1~10번 슬롯 편집은 인증된 관리자 계정만 이용할 수 있습니다.
               </p>
               <button
                 type="button"
@@ -502,7 +836,7 @@ export function UploadSpaceModal({
                 <span className="flex items-center gap-1.5 font-medium text-[#1A73E8]">
                   <Cloud className="h-4 w-4 shrink-0" aria-hidden="true" />
                   <span>
-                    클라우드 DB 영구 저장 · 등록 {filledCount}/20 (공개 {publishedCount}건)
+                    클라우드 DB 영구 저장 · 등록 {filledCount}/10 (공개 {publishedCount}건)
                   </span>
                 </span>
                 {onOpenIpPolicy && (
@@ -516,11 +850,11 @@ export function UploadSpaceModal({
                 )}
               </div>
 
-              {/* 1-20 Slot Grid Selector */}
+              {/* 1-10 Slot Grid Selector */}
               <div className="mb-5">
                 <div className="mb-2 flex items-center justify-between">
                   <span className="text-xs font-bold text-neutral-800">
-                    업데이트할 슬롯 번호 선택 (1 ~ 20)
+                    업데이트할 슬롯 번호 선택 (1 ~ 10)
                   </span>
                   <div className="flex items-center gap-3 text-[11px] text-neutral-500">
                     <span className="inline-flex items-center gap-1">
@@ -712,10 +1046,11 @@ export function UploadSpaceModal({
                   <span className="mb-1.5 block text-xs font-semibold text-neutral-700">
                     미디어 첨부 (선택 · 권리 확보 자료만 사용)
                   </span>
-                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
                     {(
                       [
                         { key: 'none', label: '텍스트만', icon: FileText },
+                        { key: 'file', label: '파일 업로드', icon: Upload },
                         { key: 'image', label: '이미지 URL', icon: ImageIcon },
                         { key: 'youtube', label: '유튜브 영상', icon: Youtube },
                         { key: 'embed', label: '웹앱 임베드', icon: Globe },
@@ -727,18 +1062,149 @@ export function UploadSpaceModal({
                           key={key}
                           type="button"
                           onClick={() => setMediaType(key)}
-                          className={`flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border text-xs font-semibold transition-colors ${
+                          className={`flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border px-2 text-xs font-semibold transition-colors ${
                             active
                               ? 'border-[#1A73E8] bg-[#E8F0FE] text-[#1A73E8]'
                               : 'border-neutral-200 bg-white text-neutral-600 hover:bg-neutral-50'
                           }`}
                         >
-                          <Icon className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>{label}</span>
+                          <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                          <span className="truncate">{label}</span>
                         </button>
                       );
                     })}
                   </div>
+
+                  {mediaType === 'file' && (
+                    <div className="mt-2.5 space-y-2.5 rounded-lg border border-[#4285F4]/30 bg-white p-3">
+                      <input
+                        ref={fileInputRef}
+                        type="file"
+                        accept={UPLOAD_ACCEPT_ATTR}
+                        onChange={(e) => handleFileInputChange(e, 'file')}
+                        className="hidden"
+                      />
+
+                      <div
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => {
+                          if (!isUploadingFile) fileInputRef.current?.click();
+                        }}
+                        onKeyDown={(e) => {
+                          if ((e.key === 'Enter' || e.key === ' ') && !isUploadingFile) {
+                            e.preventDefault();
+                            fileInputRef.current?.click();
+                          }
+                        }}
+                        onDragOver={(e) => {
+                          e.preventDefault();
+                          if (!isUploadingFile) setIsDraggingFile(true);
+                        }}
+                        onDragLeave={() => setIsDraggingFile(false)}
+                        onDrop={handleDropZoneDrop}
+                        className={`flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed px-4 py-5 text-center transition-colors ${
+                          isDraggingFile
+                            ? 'border-[#1A73E8] bg-[#E8F0FE]/70'
+                            : 'border-neutral-300 bg-neutral-50/70 hover:border-[#4285F4] hover:bg-[#E8F0FE]/30'
+                        }`}
+                      >
+                        <Upload
+                          className="mb-2 h-6 w-6 text-[#1A73E8]"
+                          aria-hidden="true"
+                        />
+                        <p className="text-xs font-bold text-neutral-800">
+                          {isUploadingFile
+                            ? `파일 업로드 중... ${uploadProgress}%`
+                            : '파일을 여기로 끌어다 놓거나 클릭하여 선택하세요'}
+                        </p>
+                        <p className="mt-1 text-[11px] leading-relaxed text-neutral-500">
+                          이미지(PNG·JPG·WebP·GIF 최대 10MB) · 동영상(MP4·WebM·MOV) · 음성(MP3·WAV·M4A) · 문서(PDF·DOCX·XLSX·PPTX·HWP·TXT·CSV·ZIP 최대 50MB)
+                        </p>
+                        {isUploadingFile && (
+                          <div className="mt-3 h-2 w-full max-w-xs overflow-hidden rounded-full bg-neutral-200">
+                            <div
+                              className="h-full bg-[#1A73E8] transition-all duration-150"
+                              style={{ width: `${uploadProgress}%` }}
+                            />
+                          </div>
+                        )}
+                      </div>
+
+                      {fileUrl && (
+                        <div className="space-y-2.5 rounded-lg border border-neutral-200 bg-neutral-50 p-3">
+                          {fileMimeType.startsWith('image/') && !imagePreviewError && (
+                            <div className="overflow-hidden rounded-lg border border-neutral-200 bg-white">
+                              <img
+                                src={fileUrl}
+                                alt={fileName || '업로드 이미지 미리보기'}
+                                onError={() => setImagePreviewError(true)}
+                                className="max-h-48 w-full object-contain"
+                              />
+                            </div>
+                          )}
+
+                          {fileMimeType.startsWith('video/') && (
+                            <video
+                              controls
+                              playsInline
+                              preload="metadata"
+                              src={fileUrl}
+                              className="max-h-56 w-full rounded-lg bg-black"
+                            />
+                          )}
+
+                          {fileMimeType.startsWith('audio/') && (
+                            <audio controls src={fileUrl} className="w-full" />
+                          )}
+
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex min-w-0 items-center gap-2">
+                              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#E8F0FE] text-[#1A73E8]">
+                                {fileMimeType.startsWith('video/') ? (
+                                  <Film className="h-4 w-4" aria-hidden="true" />
+                                ) : fileMimeType.startsWith('audio/') ? (
+                                  <Music className="h-4 w-4" aria-hidden="true" />
+                                ) : fileMimeType.startsWith('image/') ? (
+                                  <ImageIcon className="h-4 w-4" aria-hidden="true" />
+                                ) : (
+                                  <FileText className="h-4 w-4" aria-hidden="true" />
+                                )}
+                              </div>
+                              <div className="min-w-0">
+                                <p className="truncate text-xs font-bold text-neutral-900">
+                                  {fileName || '첨부된 파일'}
+                                </p>
+                                <p className="text-[11px] text-neutral-500">
+                                  {[formatFileSize(fileSizeBytes), fileMimeType]
+                                    .filter(Boolean)
+                                    .join(' · ')}
+                                </p>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-1.5">
+                              <a
+                                href={`${fileUrl}?download=1&name=${encodeURIComponent(fileName || 'download')}`}
+                                className="inline-flex min-h-[32px] items-center gap-1 rounded-md border border-neutral-200 bg-white px-2.5 text-[11px] font-semibold text-neutral-700 hover:bg-neutral-100"
+                              >
+                                <Download className="h-3 w-3" aria-hidden="true" />
+                                <span>다운로드</span>
+                              </a>
+                              <button
+                                type="button"
+                                onClick={handleRemoveUploadedFile}
+                                className="inline-flex min-h-[32px] items-center gap-1 rounded-md border border-red-200 bg-white px-2.5 text-[11px] font-semibold text-red-600 hover:bg-red-50"
+                              >
+                                <Trash2 className="h-3 w-3" aria-hidden="true" />
+                                <span>제거</span>
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   {mediaType === 'embed' && (
                     <div className="mt-2.5 space-y-2.5 rounded-lg border border-[#4285F4]/30 bg-white p-3">
@@ -801,17 +1267,39 @@ export function UploadSpaceModal({
                   {mediaType === 'image' && (
                     <div className="mt-2.5 space-y-2">
                       <input
-                        type="url"
-                        maxLength={1024}
-                        value={imageUrl}
-                        onChange={(e) => {
-                          setImagePreviewError(false);
-                          setImageUrl(e.target.value);
-                        }}
-                        placeholder="https://example.com/my-original-image.jpg"
-                        className="min-h-[40px] w-full rounded-lg border border-neutral-300 bg-white px-3 text-sm text-neutral-900 focus:border-[#1A73E8] focus:outline-none"
+                        ref={imageFileInputRef}
+                        type="file"
+                        accept={IMAGE_ACCEPT_ATTR}
+                        onChange={(e) => handleFileInputChange(e, 'image')}
+                        className="hidden"
                       />
-                      {imageUrl.trim() && /^https?:\/\//i.test(imageUrl.trim()) && (
+                      <div className="flex flex-col gap-2 sm:flex-row">
+                        <input
+                          type="text"
+                          maxLength={1024}
+                          value={imageUrl}
+                          onChange={(e) => {
+                            setImagePreviewError(false);
+                            setImageUrl(e.target.value);
+                          }}
+                          placeholder="https://example.com/my-original-image.jpg 또는 파일 업로드"
+                          className="min-h-[40px] flex-1 rounded-lg border border-neutral-300 bg-white px-3 text-sm text-neutral-900 focus:border-[#1A73E8] focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          disabled={isUploadingFile}
+                          onClick={() => imageFileInputRef.current?.click()}
+                          className="inline-flex min-h-[40px] shrink-0 items-center justify-center gap-1.5 rounded-lg border border-[#4285F4]/40 bg-[#E8F0FE] px-3 text-xs font-semibold text-[#1A73E8] hover:bg-[#D2E3FC] disabled:opacity-50"
+                        >
+                          <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>
+                            {isUploadingFile
+                              ? `업로드 ${uploadProgress}%`
+                              : 'PC에서 이미지 올리기'}
+                          </span>
+                        </button>
+                      </div>
+                      {imageUrl.trim() && isSafeSlotMediaUrl(imageUrl.trim()) && (
                         imagePreviewError ? (
                           <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
                             이미지 미리보기를 불러오지 못했습니다. 공개 접근 가능한 이미지 URL인지 확인해 주세요.
@@ -940,7 +1428,7 @@ export function UploadSpaceModal({
                     )}
                     <button
                       type="submit"
-                      disabled={isSaving || !rightsConfirmed}
+                      disabled={isSaving || isUploadingFile || !rightsConfirmed}
                       className="inline-flex min-h-[42px] items-center gap-1.5 rounded-lg bg-[#1A73E8] px-5 py-2 text-xs font-bold text-white transition-colors hover:bg-[#1557B0] disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       <span>

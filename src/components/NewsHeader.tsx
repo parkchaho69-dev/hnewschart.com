@@ -1,17 +1,21 @@
 import { FormEvent, useRef } from 'react';
-import { LogIn, LogOut, Search, X } from 'lucide-react';
+import { LogIn, LogOut, RefreshCw, Search, Sparkles, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 
 interface NewsHeaderProps {
   searchQuery: string;
   onSearchChange: (value: string) => void;
+  onSubmitSearch: (query?: string) => void;
+  isAiSearching?: boolean;
   onResetAll: () => void;
 }
 
 export function NewsHeader({
   searchQuery,
   onSearchChange,
+  onSubmitSearch,
+  isAiSearching = false,
   onResetAll,
 }: NewsHeaderProps) {
   const inputRef = useRef<HTMLInputElement>(null);
@@ -22,16 +26,31 @@ export function NewsHeader({
     openAuthModal,
     signOutUser,
   } = useAuth();
-  const { t } = useLanguage();
+  const { lang, t } = useLanguage();
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
+    const trimmed = searchQuery.trim();
+    if (!trimmed) {
+      inputRef.current?.focus();
+      return;
+    }
+    onSubmitSearch(trimmed);
     inputRef.current?.blur();
   };
 
   const handleClear = () => {
     onSearchChange('');
     inputRef.current?.focus();
+  };
+
+  const handleAiButtonClick = () => {
+    const trimmed = searchQuery.trim();
+    if (!trimmed) {
+      inputRef.current?.focus();
+      return;
+    }
+    onSubmitSearch(trimmed);
   };
 
   const userShortLabel = user
@@ -99,11 +118,11 @@ export function NewsHeader({
           </div>
         </div>
 
-        {/* Zone 2: Google Blue Accent Search Bar */}
+        {/* Zone 2: Google Blue Accent Search Bar with AI Search */}
         <form
           onSubmit={handleSubmit}
           role="search"
-          className="relative flex w-full flex-1 items-center md:max-w-[500px]"
+          className="relative flex w-full flex-1 items-center md:max-w-[540px]"
         >
           <label htmlFor="news-search-input" className="sr-only">
             {t.searchPlaceholder}
@@ -116,26 +135,42 @@ export function NewsHeader({
               value={searchQuery}
               onChange={(e) => onSearchChange(e.target.value)}
               placeholder={
-                t.brandSuffix === '뉴스차트'
-                  ? '언론사 도메인 검색 (예: yna.co.kr, mk.co.kr, hankyung.com)'
-                  : 'Search press domains (e.g., yna.co.kr, mk.co.kr)'
+                lang === 'ko'
+                  ? '언론사·뉴스 키워드·AI 검색 (예: yna.co.kr, 네이버, 반도체)'
+                  : 'Search press domains, news topics, or AI search...'
               }
-              className="min-h-[44px] w-full bg-transparent pl-5 pr-2 text-[15px] text-neutral-900 placeholder:text-neutral-400 focus:outline-none [&::-webkit-search-cancel-button]:hidden"
+              className="min-h-[44px] min-w-0 flex-1 bg-transparent pl-5 pr-2 text-[15px] text-neutral-900 placeholder:text-neutral-400 focus:outline-none [&::-webkit-search-cancel-button]:hidden"
             />
             {searchQuery.length > 0 && (
               <button
                 type="button"
                 onClick={handleClear}
                 aria-label={t.clearSearchLabel}
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-neutral-400 transition-colors hover:bg-neutral-100 hover:text-neutral-700 focus-visible:outline-2 focus-visible:outline-[#1A73E8]"
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-neutral-400 transition-colors hover:bg-neutral-100 hover:text-neutral-700 focus-visible:outline-2 focus-visible:outline-[#1A73E8]"
               >
                 <X className="h-4 w-4" aria-hidden="true" />
               </button>
             )}
             <button
+              type="button"
+              onClick={handleAiButtonClick}
+              disabled={isAiSearching}
+              title={lang === 'ko' ? 'AI 스마트 검색 실행' : 'Run AI Smart Search'}
+              aria-label={lang === 'ko' ? 'AI 스마트 검색' : 'AI Smart Search'}
+              className="mr-1.5 inline-flex min-h-[32px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[#4285F4]/30 bg-[#F4F8FF] px-2.5 py-1 text-xs font-bold text-[#1A73E8] transition-colors hover:border-[#4285F4] hover:bg-[#E8F0FE] disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-[#1A73E8]"
+            >
+              {isAiSearching ? (
+                <RefreshCw className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              <span>AI</span>
+            </button>
+            <button
               type="submit"
+              disabled={isAiSearching}
               aria-label={t.searchLabel}
-              className="flex h-[44px] shrink-0 items-center justify-center bg-[#1A73E8] px-4 text-white transition-colors duration-150 hover:bg-[#1557B0] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-neutral-900"
+              className="flex h-[44px] shrink-0 items-center justify-center bg-[#1A73E8] px-4 text-white transition-colors duration-150 hover:bg-[#1557B0] disabled:opacity-80 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-neutral-900"
             >
               <Search className="h-5 w-5 stroke-[2.4]" aria-hidden="true" />
             </button>

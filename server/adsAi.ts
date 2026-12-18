@@ -1,4 +1,5 @@
-import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import { ThinkingLevel, Type } from '@google/genai';
+import { getGeminiApiKeys, getGeminiClientForKey } from './keyConfig.ts';
 
 export interface AdAiAssistInput {
   briefPrompt?: string;
@@ -26,21 +27,6 @@ export interface AdAiAssistOutput {
   variants: AdCopyVariant[];
 }
 
-function getGeminiClient(): GoogleGenAI | null {
-  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
-  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
-    return null;
-  }
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
-}
-
 function parseInlineImageDataUrl(
   dataUrl?: string
 ): { mimeType: string; data: string } | null {
@@ -62,8 +48,8 @@ function parseInlineImageDataUrl(
 export async function generateAdCopyWithAi(
   input: AdAiAssistInput
 ): Promise<AdAiAssistOutput> {
-  const ai = getGeminiClient();
-  if (!ai) {
+  const keys = getGeminiApiKeys();
+  if (keys.length === 0) {
     throw new Error(
       'AI 기능에 필요한 GEMINI_API_KEY가 설정되지 않았습니다. Settings → Secrets에서 확인해 주세요.'
     );
@@ -118,52 +104,76 @@ export async function generateAdCopyWithAi(
       }
     : promptText;
 
-  const response = await ai.models.generateContent({
-    model: 'gemini-4-hydrogen',
-    contents,
-    config: {
-      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-      systemInstruction:
-        'You are an editorial Korean advertising copywriter. Output only valid JSON matching the requested schema.',
-      responseMimeType: 'application/json',
-      responseSchema: {
-        type: Type.OBJECT,
-        properties: {
-          title: { type: Type.STRING },
-          advertiser: { type: Type.STRING },
-          description: { type: Type.STRING },
-          ctaText: { type: Type.STRING },
-          tags: {
-            type: Type.ARRAY,
-            items: { type: Type.STRING },
-          },
-          variants: {
-            type: Type.ARRAY,
-            items: {
+  const candidateModels = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'] as const;
+  let rawText = '';
+  let lastError: unknown;
+
+  outerLoop: for (const { apiKey } of keys) {
+    const ai = getGeminiClientForKey(apiKey);
+    for (const model of candidateModels) {
+      try {
+        const response = await ai.models.generateContent({
+          model,
+          contents,
+          config: {
+            thinkingConfig: {
+              thinkingLevel:
+                model === 'gemini-3.5-flash-lite'
+                  ? ThinkingLevel.MINIMAL
+                  : ThinkingLevel.LOW,
+            },
+            systemInstruction:
+              'You are an editorial Korean advertising copywriter. Output only valid JSON matching the requested schema.',
+            responseMimeType: 'application/json',
+            responseSchema: {
               type: Type.OBJECT,
               properties: {
-                styleLabel: { type: Type.STRING },
                 title: { type: Type.STRING },
+                advertiser: { type: Type.STRING },
                 description: { type: Type.STRING },
                 ctaText: { type: Type.STRING },
+                tags: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                },
+                variants: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      styleLabel: { type: Type.STRING },
+                      title: { type: Type.STRING },
+                      description: { type: Type.STRING },
+                      ctaText: { type: Type.STRING },
+                    },
+                    required: ['styleLabel', 'title', 'description', 'ctaText'],
+                  },
+                },
               },
-              required: ['styleLabel', 'title', 'description', 'ctaText'],
+              required: [
+                'title',
+                'advertiser',
+                'description',
+                'ctaText',
+                'tags',
+                'variants',
+              ],
             },
           },
-        },
-        required: [
-          'title',
-          'advertiser',
-          'description',
-          'ctaText',
-          'tags',
-          'variants',
-        ],
-      },
-    },
-  });
+        });
+        rawText = (response.text ?? '{}').trim();
+        break outerLoop;
+      } catch (err) {
+        lastError = err;
+      }
+    }
+  }
 
-  const rawText = (response.text ?? '{}').trim();
+  if (!rawText) {
+    throw lastError instanceof Error
+      ? lastError
+      : new Error('AI 광고 카피 생성 중 오류가 발생했습니다.');
+  }
   const parsed = JSON.parse(rawText) as Partial<AdAiAssistOutput>;
 
   const safeVariants: AdCopyVariant[] = Array.isArray(parsed.variants)

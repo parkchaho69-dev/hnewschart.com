@@ -307,18 +307,18 @@
     },
     "UploadSlot": {
       "title": "UploadSlot",
-      "description": "Admin-managed original or rights-cleared content slot (1 to 20) persisted in Firestore.",
+      "description": "Admin-managed original or rights-cleared content slot (1 to 10) persisted in Firestore.",
       "type": "object",
       "properties": {
         "id": {
           "type": "string",
           "minLength": 7,
           "maxLength": 7,
-          "pattern": "^slot_(0[1-9]|1[0-9]|20)$"
+          "pattern": "^slot_(0[1-9]|10)$"
         },
         "slotNumber": {
           "type": "number",
-          "description": "Slot index from 1 to 20."
+          "description": "Slot index from 1 to 10."
         },
         "category": {
           "type": "string",
@@ -339,7 +339,7 @@
         },
         "mediaType": {
           "type": "string",
-          "enum": ["none", "image", "youtube", "embed"]
+          "enum": ["none", "image", "youtube", "embed", "file"]
         },
         "imageUrl": {
           "type": "string",
@@ -352,6 +352,22 @@
         "linkUrl": {
           "type": "string",
           "maxLength": 1024
+        },
+        "fileUrl": {
+          "type": "string",
+          "maxLength": 1024
+        },
+        "fileName": {
+          "type": "string",
+          "maxLength": 180
+        },
+        "fileMimeType": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "fileSizeBytes": {
+          "type": "number",
+          "description": "Uploaded file size in bytes (0 when no file attached)."
         },
         "rightsConfirmed": {
           "type": "boolean",
@@ -377,6 +393,10 @@
         "imageUrl",
         "youtubeId",
         "linkUrl",
+        "fileUrl",
+        "fileName",
+        "fileMimeType",
+        "fileSizeBytes",
         "rightsConfirmed",
         "published",
         "updatedAt"
@@ -410,7 +430,7 @@
     },
     "/upload_slots/{slotId}": {
       "schema": { "$ref": "#/entities/UploadSlot" },
-      "description": "Admin-managed 1-20 numbered original content slots; published items readable publicly, drafts and writes strictly verified admin-only."
+      "description": "Admin-managed 1-10 numbered original content slots; published items readable publicly, drafts and writes strictly verified admin-only."
     }
   }
 }

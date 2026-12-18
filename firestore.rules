@@ -270,7 +270,7 @@ service cloud.firestore {
     function isValidSlotId(id) {
       return id is string
         && id.size() == 7
-        && id.matches('^slot_(0[1-9]|1[0-9]|20)$');
+        && id.matches('^slot_(0[1-9]|10)$');
     }
 
     function isValidUploadSlot(data, slotId) {
@@ -285,6 +285,10 @@ service cloud.firestore {
           'imageUrl',
           'youtubeId',
           'linkUrl',
+          'fileUrl',
+          'fileName',
+          'fileMimeType',
+          'fileSizeBytes',
           'rightsConfirmed',
           'published',
           'updatedAt'
@@ -300,6 +304,10 @@ service cloud.firestore {
           'imageUrl',
           'youtubeId',
           'linkUrl',
+          'fileUrl',
+          'fileName',
+          'fileMimeType',
+          'fileSizeBytes',
           'rightsConfirmed',
           'published',
           'updatedAt'
@@ -309,7 +317,7 @@ service cloud.firestore {
         && isValidSlotId(data.id)
         && data.slotNumber is int
         && data.slotNumber >= 1
-        && data.slotNumber <= 20
+        && data.slotNumber <= 10
         && data.category is string
         && data.category in ['기획/공지', '정치', '경제', 'IT/과학', '사회']
         && data.title is string
@@ -320,16 +328,26 @@ service cloud.firestore {
         && data.author is string
         && data.author.size() <= 60
         && data.mediaType is string
-        && data.mediaType in ['none', 'image', 'youtube', 'embed']
+        && data.mediaType in ['none', 'image', 'youtube', 'embed', 'file']
         && data.imageUrl is string
         && data.imageUrl.size() <= 1024
-        && (data.imageUrl == '' || data.imageUrl.matches('^https?://.*'))
+        && (data.imageUrl == '' || data.imageUrl.matches('^https?://.*') || data.imageUrl.matches('^/api/upload-space/media/[a-zA-Z0-9_\\-]+\\.[a-z0-9]+$'))
         && data.youtubeId is string
         && data.youtubeId.size() <= 11
         && (data.youtubeId == '' || data.youtubeId.matches('^[a-zA-Z0-9_\\-]{11}$'))
         && data.linkUrl is string
         && data.linkUrl.size() <= 1024
         && (data.linkUrl == '' || data.linkUrl.matches('^https?://.*'))
+        && data.fileUrl is string
+        && data.fileUrl.size() <= 1024
+        && (data.fileUrl == '' || data.fileUrl.matches('^/api/upload-space/media/[a-zA-Z0-9_\\-]+\\.[a-z0-9]+$') || data.fileUrl.matches('^https?://.*'))
+        && data.fileName is string
+        && data.fileName.size() <= 180
+        && data.fileMimeType is string
+        && data.fileMimeType.size() <= 120
+        && data.fileSizeBytes is int
+        && data.fileSizeBytes >= 0
+        && data.fileSizeBytes <= 52428800
         && data.rightsConfirmed is bool
         && data.rightsConfirmed == true
         && data.published is bool
@@ -381,7 +399,7 @@ service cloud.firestore {
         && isAdmin();
     }
 
-    // Admin-managed 1-20 original content Upload Space (published items public; drafts & writes verified admin-only)
+    // Admin-managed 1-10 original content Upload Space (published items public; drafts & writes verified admin-only)
     match /upload_slots/{slotId} {
       allow get: if isValidSlotId(slotId)
         && ((resource != null && existing().published == true) || isAdmin());
@@ -406,6 +424,10 @@ service cloud.firestore {
           'imageUrl',
           'youtubeId',
           'linkUrl',
+          'fileUrl',
+          'fileName',
+          'fileMimeType',
+          'fileSizeBytes',
           'rightsConfirmed',
           'published',
           'updatedAt'

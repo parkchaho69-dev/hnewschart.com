@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
-import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import { ThinkingLevel, Type } from '@google/genai';
+import { getGeminiApiKeys, getGeminiClientForKey } from './keyConfig.ts';
 
 export type TargetLanguage = 'en' | 'ja' | 'zh' | 'es' | 'fr' | 'de' | 'vi';
 
@@ -65,21 +66,6 @@ function setCacheEntry(key: string, value: TranslatedArticleOutput): void {
   translationCache.set(key, value);
 }
 
-function getGeminiClient(): GoogleGenAI | null {
-  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
-  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
-    return null;
-  }
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
-}
-
 export async function translateNewsBatch(params: {
   targetLang: TargetLanguage;
   items: TranslateArticleInput[];
@@ -98,8 +84,8 @@ export async function translateNewsBatch(params: {
   }
 
   if (missing.length > 0) {
-    const ai = getGeminiClient();
-    if (!ai) {
+    const keys = getGeminiApiKeys();
+    if (keys.length === 0) {
       throw new Error(
         '번역 기능에 필요한 GEMINI_API_KEY가 설정되지 않았습니다. Settings → Secrets에서 확인해 주세요.'
       );
@@ -119,47 +105,50 @@ export async function translateNewsBatch(params: {
     let rawText = '';
     let lastError: unknown;
 
-    for (const model of candidateModels) {
-      try {
-        const response = await ai.models.generateContent({
-          model,
-          contents:
-            `Translate the following Korean news items naturally and accurately into ${languageName}. ` +
-            `Preserve each item's exact "id", keep journalistic tone, translate press/reporter names into natural ${languageName} equivalents, ` +
-            `and keep "content" as a JSON array with the exact same number of paragraphs when non-empty.\n\n` +
-            JSON.stringify(promptPayload),
-          config: {
-            thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
-            systemInstruction:
-              'You are a fast, accurate news wire translator. Return only valid JSON matching the schema.',
-            responseMimeType: 'application/json',
-            responseSchema: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  id: { type: Type.STRING },
-                  title: { type: Type.STRING },
-                  summary: { type: Type.STRING },
-                  press: { type: Type.STRING },
-                  reporter: { type: Type.STRING },
-                  content: {
-                    type: Type.ARRAY,
-                    items: { type: Type.STRING },
+    outerLoop: for (const { apiKey } of keys) {
+      const ai = getGeminiClientForKey(apiKey);
+      for (const model of candidateModels) {
+        try {
+          const response = await ai.models.generateContent({
+            model,
+            contents:
+              `Translate the following Korean news items naturally and accurately into ${languageName}. ` +
+              `Preserve each item's exact "id", keep journalistic tone, translate press/reporter names into natural ${languageName} equivalents, ` +
+              `and keep "content" as a JSON array with the exact same number of paragraphs when non-empty.\n\n` +
+              JSON.stringify(promptPayload),
+            config: {
+              thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+              systemInstruction:
+                'You are a fast, accurate news wire translator. Return only valid JSON matching the schema.',
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    id: { type: Type.STRING },
+                    title: { type: Type.STRING },
+                    summary: { type: Type.STRING },
+                    press: { type: Type.STRING },
+                    reporter: { type: Type.STRING },
+                    content: {
+                      type: Type.ARRAY,
+                      items: { type: Type.STRING },
+                    },
                   },
+                  required: ['id', 'title', 'summary'],
                 },
-                required: ['id', 'title', 'summary'],
               },
             },
-          },
-        });
-        rawText = (response.text ?? '[]')
-          .trim()
-          .replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, '$1')
-          .trim();
-        break;
-      } catch (err) {
-        lastError = err;
+          });
+          rawText = (response.text ?? '[]')
+            .trim()
+            .replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, '$1')
+            .trim();
+          break outerLoop;
+        } catch (err) {
+          lastError = err;
+        }
       }
     }
 

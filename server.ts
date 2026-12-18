@@ -6,6 +6,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ADMIN_EMAIL, requireFirebaseUser } from './server/firebaseAuth.ts';
 import { InvoiceStore } from './server/invoices.ts';
+import {
+  getAdminKeyDiagnostics,
+  isValidLiveAdSenseId,
+} from './server/keyConfig.ts';
 import { MembershipStore } from './server/memberships.ts';
 import {
   createStripeCheckoutSession,
@@ -39,6 +43,7 @@ import {
   type AdMediaType,
   extractYouTubeVideoId,
 } from './server/ads.ts';
+import { UploadSpaceMediaStore } from './server/uploadSpaceMedia.ts';
 import {
   ALLOWED_ANCHOR_VOICES,
   type NewsAnchorVoiceName,
@@ -46,9 +51,16 @@ import {
   generateArticleBriefWithAi,
   generateLiveThreeLineSummaryWithAi,
   generateNewsVideoTtsWithAi,
+  peekAiSearchCache,
+  searchWithAi,
   transcribeAdVideoToVttWithAi,
   translateSponsorAdWithAi,
 } from './server/aiAssist.ts';
+import {
+  AiSearchQuotaStore,
+  type AiSearchTier,
+  FREE_DAILY_AI_SEARCH_LIMIT,
+} from './server/aiSearchQuota.ts';
 
 type SectionCategory = '정치' | '경제' | 'IT/과학' | '사회';
 
@@ -526,6 +538,31 @@ async function startServer() {
   const tossOrderStore = new TossOrderStore(__dirname);
   const invoiceStore = new InvoiceStore(__dirname);
   const adStore = new AdStore(__dirname);
+  const uploadSpaceMediaStore = new UploadSpaceMediaStore(__dirname);
+  const aiSearchQuotaStore = new AiSearchQuotaStore(__dirname);
+
+  async function resolveAiSearchAccess(req: express.Request): Promise<{
+    tier: AiSearchTier;
+    subjectKey: string;
+  }> {
+    const user = await requireFirebaseUser(req, __dirname);
+    let tier: AiSearchTier = 'free';
+    if (user) {
+      if (user.email === ADMIN_EMAIL) {
+        tier = 'admin';
+      } else {
+        const record = membershipStore.get(user.uid);
+        if (record?.plan === 'pro' && record?.status === 'active') {
+          tier = 'pro';
+        }
+      }
+    }
+    const subjectKey = AiSearchQuotaStore.buildSubjectKey(
+      user?.uid ?? null,
+      req.ip || 'unknown'
+    );
+    return { tier, subjectKey };
+  }
 
   function resolveSafeBaseUrl(req: express.Request): string {
     const rawHost = (req.get('host') || '').trim();
@@ -1719,6 +1756,133 @@ async function startServer() {
     }
   });
 
+  app.get('/api/ai/search-quota', async (req, res) => {
+    const { tier, subjectKey } = await resolveAiSearchAccess(req);
+    const quota = aiSearchQuotaStore.getStatus(tier, subjectKey);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true, quota });
+  });
+
+  app.post('/api/ai/search', async (req, res) => {
+    const clientIp = req.ip || 'unknown';
+    const now = Date.now();
+    const bucketKey = `aisearch:${clientIp}`;
+    const bucket = translateRateBuckets.get(bucketKey);
+    if (!bucket || now > bucket.resetAt) {
+      translateRateBuckets.set(bucketKey, { count: 1, resetAt: now + 60_000 });
+    } else if (bucket.count >= 25) {
+      res.status(429).json({
+        error: 'AI 검색 요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.',
+      });
+      return;
+    } else {
+      bucket.count += 1;
+    }
+
+    const body = req.body as
+      | {
+          query?: unknown;
+          lang?: unknown;
+          category?: unknown;
+        }
+      | undefined;
+
+    const query =
+      typeof body?.query === 'string' ? body.query.trim().slice(0, 160) : '';
+    if (!query) {
+      res.status(400).json({ error: '검색어를 입력해 주세요.' });
+      return;
+    }
+
+    const rawLang =
+      typeof body?.lang === 'string' ? body.lang.trim().toLowerCase() : 'ko';
+    const targetLang =
+      rawLang === 'ko' || ALLOWED_TARGET_LANGUAGES.has(rawLang)
+        ? rawLang
+        : 'ko';
+
+    const rawCategory =
+      typeof body?.category === 'string' ? body.category.trim() : '전체';
+    const validCategories = new Set(['전체', '정치', '경제', 'IT/과학', '사회']);
+    const category = validCategories.has(rawCategory) ? rawCategory : '전체';
+
+    try {
+      const { tier, subjectKey } = await resolveAiSearchAccess(req);
+
+      let headlines: Array<{
+        id: string;
+        category: string;
+        press: string;
+        title: string;
+      }> = [];
+      try {
+        const liveData = await loadLiveNews(false);
+        const scoped =
+          category === '전체'
+            ? liveData.articles
+            : liveData.articles.filter((a) => a.category === category);
+        const pool = scoped.length > 0 ? scoped : liveData.articles;
+        headlines = pool.slice(0, 20).map((a) => ({
+          id: a.id,
+          category: a.category,
+          press: a.press,
+          title: a.title,
+        }));
+      } catch {
+        // Proceed with Google Search grounding even if live RSS feed cache is unavailable
+      }
+
+      const searchInput = {
+        query,
+        targetLang,
+        headlines,
+      };
+
+      const cachedResult = peekAiSearchCache(searchInput);
+      if (cachedResult) {
+        const quota = aiSearchQuotaStore.getStatus(tier, subjectKey);
+        res.setHeader('Cache-Control', 'no-store');
+        res.json({ ok: true, result: cachedResult, quota });
+        return;
+      }
+
+      const currentQuota = aiSearchQuotaStore.getStatus(tier, subjectKey);
+      if (
+        currentQuota.tier === 'free' &&
+        (currentQuota.remainingToday ?? 0) <= 0
+      ) {
+        res.status(429).json({
+          code: 'DAILY_QUOTA_EXCEEDED',
+          quota: currentQuota,
+          error:
+            targetLang === 'ko'
+              ? `오늘 무료 AI 검색 한도(${FREE_DAILY_AI_SEARCH_LIMIT}회)를 모두 사용했습니다. 기본 언론사·뉴스 검색은 계속 무제한 무료이며, Pro 멤버십 이용 시 AI 검색을 무제한 사용할 수 있습니다.`
+              : `You have reached today's free AI search limit (${FREE_DAILY_AI_SEARCH_LIMIT}/day). Standard press and news search remains free and unlimited, or upgrade to Pro for unlimited AI search.`,
+        });
+        return;
+      }
+
+      const result = await searchWithAi(searchInput);
+      const updatedQuota = result.cacheHit
+        ? aiSearchQuotaStore.getStatus(tier, subjectKey)
+        : aiSearchQuotaStore.consume(tier, subjectKey);
+
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ ok: true, result, quota: updatedQuota });
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'AI 스마트 검색 중 오류가 발생했습니다.';
+      const status = msg.includes('GEMINI_API_KEY')
+        ? 503
+        : msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED')
+          ? 429
+          : 502;
+      res.status(status).json({ error: msg });
+    }
+  });
+
   app.post('/api/ai/news-video-tts', async (req, res) => {
     const clientIp = req.ip || 'unknown';
     const now = Date.now();
@@ -2257,6 +2421,20 @@ async function startServer() {
     });
   });
 
+  app.get('/api/admin/keys-status', async (req, res) => {
+    const user = await requireFirebaseUser(req, __dirname);
+    if (!user) {
+      res.status(401).json({ error: '로그인이 필요합니다.' });
+      return;
+    }
+    if (user.email !== ADMIN_EMAIL) {
+      res.status(403).json({ error: '관리자 권한이 필요합니다.' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(getAdminKeyDiagnostics());
+  });
+
   app.post('/api/admin/memberships', async (req, res) => {
     const user = await requireFirebaseUser(req, __dirname);
     if (!user || user.email !== ADMIN_EMAIL) {
@@ -2663,6 +2841,186 @@ async function startServer() {
     }
   });
 
+  app.post(
+    '/api/upload-space/upload-chunk',
+    express.raw({ type: '*/*', limit: '4mb' }),
+    async (req, res) => {
+      const user = await requireFirebaseUser(req, __dirname);
+      if (!user || user.email !== ADMIN_EMAIL) {
+        res.status(403).json({ error: '관리자 권한이 필요합니다.' });
+        return;
+      }
+
+      if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
+        res.status(400).json({ error: '전송된 파일 데이터가 비어 있습니다.' });
+        return;
+      }
+
+      const readHeader = (name: string): string => {
+        const val = req.headers[name];
+        return Array.isArray(val) ? String(val[0] || '') : String(val || '');
+      };
+
+      const uploadId = readHeader('x-upload-id').trim();
+      const chunkIndex = Number(readHeader('x-chunk-index'));
+      const totalChunks = Number(readHeader('x-total-chunks'));
+      const mimeType = readHeader('x-media-mime').trim().toLowerCase();
+      let originalFileName = 'upload';
+      const rawEncodedName = readHeader('x-file-name').trim();
+      if (rawEncodedName) {
+        try {
+          originalFileName = decodeURIComponent(rawEncodedName).slice(0, 180);
+        } catch {
+          originalFileName = rawEncodedName.slice(0, 180);
+        }
+      }
+
+      try {
+        const result = uploadSpaceMediaStore.saveUploadChunk({
+          uploadId,
+          chunkIndex,
+          totalChunks,
+          originalFileName,
+          mimeType,
+          chunkBuffer: req.body,
+        });
+        res.json({ ok: true, ...result });
+      } catch (err) {
+        res.status(400).json({
+          error:
+            err instanceof Error
+              ? err.message
+              : '파일 업로드 처리 중 오류가 발생했습니다.',
+        });
+      }
+    }
+  );
+
+  app.get('/api/upload-space/media/:filename', (req, res) => {
+    const media = uploadSpaceMediaStore.resolveMediaFilePath(
+      req.params.filename || ''
+    );
+    if (!media) {
+      res.status(404).json({ error: '업로드된 파일을 찾을 수 없습니다.' });
+      return;
+    }
+
+    const MAX_STREAM_CHUNK_BYTES = 2 * 1024 * 1024;
+    const forceDownload = req.query.download === '1';
+    const rawDownloadName =
+      typeof req.query.name === 'string' ? req.query.name : '';
+    const safeDownloadName =
+      path
+        .basename(rawDownloadName)
+        .replace(/[\u0000-\u001f\r\n"\\;/]+/g, '_')
+        .trim()
+        .slice(0, 140) || req.params.filename;
+
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('Content-Type', media.mimeType);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+
+    if (forceDownload || !media.inlineSafe) {
+      const encoded = encodeURIComponent(safeDownloadName);
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="download.${media.ext}"; filename*=UTF-8''${encoded}`
+      );
+    } else if (media.ext === 'pdf') {
+      res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+      res.setHeader('Content-Disposition', 'inline');
+    }
+
+    if (req.method === 'HEAD') {
+      res.setHeader('Content-Length', String(media.size));
+      res.status(200).end();
+      return;
+    }
+
+    const rangeHeader = req.headers.range;
+    if (
+      rangeHeader &&
+      (media.mimeType.startsWith('video/') || media.mimeType.startsWith('audio/'))
+    ) {
+      const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim());
+      if (!match || (!match[1] && !match[2])) {
+        res.status(416).setHeader('Content-Range', `bytes */${media.size}`).end();
+        return;
+      }
+
+      let start = 0;
+      let requestedEnd = media.size - 1;
+      if (!match[1] && match[2]) {
+        const suffixLen = Number.parseInt(match[2], 10);
+        if (!Number.isFinite(suffixLen) || suffixLen <= 0) {
+          res.status(416).setHeader('Content-Range', `bytes */${media.size}`).end();
+          return;
+        }
+        start = Math.max(0, media.size - suffixLen);
+        requestedEnd = media.size - 1;
+      } else {
+        start = Number.parseInt(match[1], 10);
+        requestedEnd = match[2]
+          ? Math.min(Number.parseInt(match[2], 10), media.size - 1)
+          : media.size - 1;
+      }
+
+      if (
+        !Number.isFinite(start) ||
+        !Number.isFinite(requestedEnd) ||
+        start < 0 ||
+        start >= media.size ||
+        requestedEnd < start
+      ) {
+        res.status(416).setHeader('Content-Range', `bytes */${media.size}`).end();
+        return;
+      }
+
+      const end = Math.min(requestedEnd, start + MAX_STREAM_CHUNK_BYTES - 1);
+      const chunkSize = end - start + 1;
+      res.status(206);
+      res.setHeader('Content-Range', `bytes ${start}-${end}/${media.size}`);
+      res.setHeader('Content-Length', String(chunkSize));
+
+      const stream = fs.createReadStream(media.filePath, { start, end });
+      res.on('close', () => stream.destroy());
+      stream.on('error', () => {
+        if (!res.headersSent) res.status(500).end();
+        else res.end();
+      });
+      stream.pipe(res);
+      return;
+    }
+
+    if (
+      (!media.mimeType.startsWith('video/') &&
+        !media.mimeType.startsWith('audio/')) ||
+      media.size <= MAX_STREAM_CHUNK_BYTES * 8
+    ) {
+      res.setHeader('Content-Length', String(media.size));
+    }
+    const stream = fs.createReadStream(media.filePath);
+    res.on('close', () => stream.destroy());
+    stream.on('error', () => {
+      if (!res.headersSent) res.status(500).end();
+      else res.end();
+    });
+    stream.pipe(res);
+  });
+
+  app.delete('/api/upload-space/media/:filename', async (req, res) => {
+    const user = await requireFirebaseUser(req, __dirname);
+    if (!user || user.email !== ADMIN_EMAIL) {
+      res.status(403).json({ error: '관리자 권한이 필요합니다.' });
+      return;
+    }
+    const deleted = uploadSpaceMediaStore.deleteMediaFile(
+      req.params.filename || ''
+    );
+    res.json({ ok: true, deleted });
+  });
+
   app.get('/api/health', (_req, res) => {
     res.json({
       ok: true,
@@ -2679,6 +3037,37 @@ async function startServer() {
 
   app.get('/sitemap.xml', (_req, res) => {
     const today = new Date().toISOString().slice(0, 10);
+    const langs = ['ko', 'en', 'ja', 'zh', 'es', 'fr', 'de', 'vi'] as const;
+    const hreflangLinks =
+      `    <xhtml:link rel="alternate" hreflang="x-default" href="https://hnewschart.com/" />\n` +
+      langs
+        .map((code) => {
+          const href =
+            code === 'ko'
+              ? 'https://hnewschart.com/'
+              : `https://hnewschart.com/?lang=${code}`;
+          return `    <xhtml:link rel="alternate" hreflang="${code}" href="${href}" />\n`;
+        })
+        .join('');
+
+    const homeLocaleEntries = langs
+      .map((code) => {
+        const loc =
+          code === 'ko'
+            ? 'https://hnewschart.com/'
+            : `https://hnewschart.com/?lang=${code}`;
+        return (
+          `  <url>\n` +
+          `    <loc>${loc}</loc>\n` +
+          hreflangLinks +
+          `    <lastmod>${today}</lastmod>\n` +
+          `    <changefreq>hourly</changefreq>\n` +
+          `    <priority>${code === 'ko' ? '1.0' : '0.9'}</priority>\n` +
+          `  </url>\n`
+        );
+      })
+      .join('');
+
     const policyPaths = ['/refund', '/terms', '/privacy', '/ip', '/about', '/partner'];
     const policyEntries = policyPaths
       .map(
@@ -2695,13 +3084,8 @@ async function startServer() {
       .type('application/xml; charset=utf-8')
       .send(
         `<?xml version="1.0" encoding="UTF-8"?>\n` +
-          `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n` +
-          `  <url>\n` +
-          `    <loc>https://hnewschart.com/</loc>\n` +
-          `    <lastmod>${today}</lastmod>\n` +
-          `    <changefreq>hourly</changefreq>\n` +
-          `    <priority>1.0</priority>\n` +
-          `  </url>\n` +
+          `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">\n` +
+          homeLocaleEntries +
           policyEntries +
           `</urlset>\n`
       );
@@ -2713,11 +3097,7 @@ async function startServer() {
       process.env.VITE_ADSENSE_CLIENT ||
       ''
     ).trim();
-    if (
-      !/^ca-pub-\d{10,20}$/.test(rawClient) ||
-      rawClient === 'ca-pub-1234567890123456' ||
-      rawClient === 'ca-pub-0000000000000000'
-    ) {
+    if (!isValidLiveAdSenseId(rawClient)) {
       res.status(404).type('text/plain; charset=utf-8').send('Not configured');
       return;
     }

@@ -12,6 +12,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  ShieldCheck,
   Trash2,
   Users,
   X,
@@ -58,6 +59,39 @@ interface AdminMembershipRecord {
   updatedAt: string;
 }
 
+type KeyDiagnosticStatus =
+  | 'ready'
+  | 'test_mode'
+  | 'placeholder'
+  | 'missing'
+  | 'warning';
+
+interface KeyDiagnosticItem {
+  id: string;
+  tier: 'ai' | 'payments' | 'ads' | 'stripe';
+  tierLabel: string;
+  name: string;
+  scope: 'server' | 'client';
+  status: KeyDiagnosticStatus;
+  statusLabel: string;
+  maskedHint: string;
+  advice: string;
+}
+
+interface AdminKeyDiagnosticsResponse {
+  checkedAt: string;
+  summary: {
+    readyCount: number;
+    warningCount: number;
+    missingCount: number;
+    adsenseLive: boolean;
+    tossMode: 'live' | 'test' | 'mismatch' | 'missing';
+    geminiFailoverEnabled: boolean;
+    hasClientSecretPrefixRisk: boolean;
+  };
+  items: KeyDiagnosticItem[];
+}
+
 function escapeCsvCell(raw: string): string {
   const safe = /^[=+\-@]/.test(raw) ? `'${raw}` : raw;
   return `"${safe.replace(/"/g, '""')}"`;
@@ -88,57 +122,94 @@ function formatIsoTime(iso?: string): string {
 
 const SECRET_GUIDE_ITEMS: Array<{
   group: string;
+  scopeLabel: '서버 전용' | '도메인 제한 공용';
   keyName: string;
   example: string;
   note: string;
 }> = [
   {
-    group: '토스페이먼츠 결제',
+    group: 'Tier 1 · AI 브리핑·번역',
+    scopeLabel: '서버 전용',
+    keyName: 'GEMINI_API_KEY',
+    example: 'AIza... (유료 결제 프로젝트 키 권장)',
+    note: 'AI 브리핑 · 다국어 번역 · 광고 카피 (기본 무료 키는 429 한도가 빠름)',
+  },
+  {
+    group: 'Tier 1 · AI 이중화 예비',
+    scopeLabel: '서버 전용',
+    keyName: 'GEMINI_API_KEY_BACKUP',
+    example: 'AIza... (선택 · 다른 프로젝트 키)',
+    note: '기본 키 한도(429) 초과 시 자동 전환되는 예비 Gemini 키',
+  },
+  {
+    group: 'Tier 2 · 토스페이먼츠',
+    scopeLabel: '서버 전용',
     keyName: 'TOSS_CLIENT_KEY',
     example: 'live_ck_...',
-    note: '토스 개발자센터 API 클라이언트 키 (PG 승인 후 입력)',
+    note: '토스 개발자센터 클라이언트 키 (서버가 결제 준비 API로 안전 전달)',
   },
   {
-    group: '토스페이먼츠 결제',
+    group: 'Tier 2 · 토스 시크릿',
+    scopeLabel: '서버 전용',
     keyName: 'TOSS_SECRET_KEY',
     example: 'live_sk_...',
-    note: '토스 개발자센터 API 시크릿 키 (PG 승인 후 입력)',
+    note: '절대 VITE_ 접두사 금지 · 서버 결제 승인 API 전용 시크릿',
   },
   {
-    group: '사업자 정보 (푸터)',
+    group: 'Tier 3 · 광고 (애드센스)',
+    scopeLabel: '도메인 제한 공용',
+    keyName: 'VITE_ADSENSE_CLIENT_ID',
+    example: 'ca-pub-실제숫자16자리',
+    note: '1234567890123456 예시값이면 광고와 /ads.txt가 자동 비활성화됨',
+  },
+  {
+    group: 'Tier 3 · 광고 슬롯',
+    scopeLabel: '도메인 제한 공용',
+    keyName: 'VITE_ADSENSE_SLOT_MAIN',
+    example: '1234567890 (광고 단위 ID)',
+    note: '검색창 하단 메인 배너 AdSense 슬롯 숫자 ID',
+  },
+  {
+    group: 'Tier 3 · 소셜 공유',
+    scopeLabel: '도메인 제한 공용',
+    keyName: 'VITE_KAKAO_JS_KEY',
+    example: '카카오 JavaScript 앱 키',
+    note: '카카오 콘솔에서 Web 도메인을 hnewschart.com 으로 제한하세요',
+  },
+  {
+    group: 'Tier 4 · 사업자 정보',
+    scopeLabel: '도메인 제한 공용',
     keyName: 'VITE_BIZ_CEO',
     example: '박차호',
     note: '사업자등록증상 대표자 성명',
   },
   {
-    group: '사업자 정보 (푸터)',
+    group: 'Tier 4 · 사업자 정보',
+    scopeLabel: '도메인 제한 공용',
     keyName: 'VITE_BIZ_REG_NO',
     example: '302-10-55749',
     note: '사업자등록번호 (하이픈 포함)',
   },
   {
-    group: '사업자 정보 (푸터)',
+    group: 'Tier 4 · 사업자 정보',
+    scopeLabel: '도메인 제한 공용',
     keyName: 'VITE_BIZ_ECOM_NO',
     example: '제 2026-경기시흥-2888 호',
     note: '통신판매업 신고번호 (발급 반영됨)',
   },
   {
-    group: '사업자 정보 (푸터)',
+    group: 'Tier 4 · 사업자 정보',
+    scopeLabel: '도메인 제한 공용',
     keyName: 'VITE_BIZ_ADDRESS',
     example: '경기도 시흥시 소망공원로 232, 101동 913호(정왕동, 시화동원베네스트)',
     note: '사업자등록증상 사업장 소재지',
   },
   {
-    group: '광고 · 공유 (선택)',
-    keyName: 'VITE_ADSENSE_CLIENT_ID',
-    example: 'ca-pub-0000000000000000',
-    note: '구글 애드센스 퍼블리셔 ID',
-  },
-  {
-    group: '광고 · 공유 (선택)',
-    keyName: 'VITE_KAKAO_JS_KEY',
-    example: '카카오 JavaScript 앱 키',
-    note: '카카오톡 네이티브 카드 공유용 (선택)',
+    group: 'Tier 5 · 해외 Stripe',
+    scopeLabel: '서버 전용',
+    keyName: 'STRIPE_SECRET_KEY',
+    example: 'sk_live_... (선택)',
+    note: '글로벌 USD 구독 결제 활성화 시에만 필요',
   },
 ];
 
@@ -200,6 +271,9 @@ export function AdminSubscribersModal({
 
   const [tossConfigured, setTossConfigured] = useState(false);
   const [stripeConfigured, setStripeConfigured] = useState(false);
+  const [keyDiagnostics, setKeyDiagnostics] =
+    useState<AdminKeyDiagnosticsResponse | null>(null);
+  const [isLoadingKeyDiagnostics, setIsLoadingKeyDiagnostics] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [isLoadingMemberships, setIsLoadingMemberships] = useState(false);
   const [search, setSearch] = useState('');
@@ -276,6 +350,30 @@ export function AdminSubscribersModal({
     }
   }, [user, isAdmin]);
 
+  const loadKeyDiagnostics = useCallback(async () => {
+    if (!user || !isAdmin) return;
+    setIsLoadingKeyDiagnostics(true);
+    try {
+      const idToken = await user.getIdToken();
+      const res = await fetch('/api/admin/keys-status', {
+        headers: { Authorization: `Bearer ${idToken}` },
+      });
+      if (!res.ok) {
+        throw new Error('API 키 진단 정보를 불러오지 못했습니다.');
+      }
+      const data = (await res.json()) as AdminKeyDiagnosticsResponse;
+      setKeyDiagnostics(data);
+    } catch (err) {
+      setActionError(
+        err instanceof Error
+          ? err.message
+          : 'API 키 상태 조회 중 오류가 발생했습니다.'
+      );
+    } finally {
+      setIsLoadingKeyDiagnostics(false);
+    }
+  }, [user, isAdmin]);
+
   const refreshSubscriptionStats = useCallback(async () => {
     if (!isAdmin) return;
     try {
@@ -338,6 +436,7 @@ export function AdminSubscribersModal({
       setSubscribers([]);
       setMemberships([]);
       setInvoices([]);
+      setKeyDiagnostics(null);
       setSelectedUids(new Set());
       lastSubDocRef.current = null;
       return;
@@ -345,6 +444,7 @@ export function AdminSubscribersModal({
 
     void loadAdminMemberships();
     void loadAdminInvoices();
+    void loadKeyDiagnostics();
     void refreshSubscriptionStats();
   }, [
     isOpen,
@@ -352,6 +452,7 @@ export function AdminSubscribersModal({
     isAdmin,
     loadAdminMemberships,
     loadAdminInvoices,
+    loadKeyDiagnostics,
     refreshSubscriptionStats,
   ]);
 
@@ -809,7 +910,7 @@ export function AdminSubscribersModal({
                 className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800 transition-colors hover:bg-emerald-100"
               >
                 <Layers className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>업로드 스페이스 (1~20)</span>
+                <span>업로드 스페이스 (1~10)</span>
               </button>
             )}
             {onOpenAdUpload && (
@@ -1617,23 +1718,179 @@ export function AdminSubscribersModal({
 
           {activeTab === 'secrets' && (
             <div className="mt-4 space-y-4">
+              {/* Live API Key Architecture & Diagnostics Card */}
+              <div className="rounded-xl border border-neutral-200 bg-white p-4 shadow-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-100 pb-3">
+                  <div className="flex items-center gap-2">
+                    <ShieldCheck
+                      className="h-4.5 w-4.5 text-[#1A73E8]"
+                      aria-hidden="true"
+                    />
+                    <div>
+                      <h3 className="text-sm font-bold text-neutral-900">
+                        API 키 5계층 운영 설계 & 실시간 상태 진단
+                      </h3>
+                      <p className="text-[11px] text-neutral-500">
+                        서버 시크릿은 마스킹 상태만 검증하며 원본 키 값은 절대
+                        브라우저로 전송되지 않습니다.
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void loadKeyDiagnostics()}
+                    disabled={isLoadingKeyDiagnostics}
+                    className="inline-flex min-h-[32px] items-center gap-1.5 rounded-lg border border-neutral-200 bg-neutral-50 px-3 py-1 text-xs font-semibold text-neutral-700 hover:bg-neutral-100 disabled:opacity-50"
+                  >
+                    <RefreshCw
+                      className={`h-3.5 w-3.5 ${
+                        isLoadingKeyDiagnostics ? 'animate-spin' : ''
+                      }`}
+                      aria-hidden="true"
+                    />
+                    <span>상태 다시 진단</span>
+                  </button>
+                </div>
+
+                {keyDiagnostics ? (
+                  <div className="mt-3 space-y-3">
+                    {/* Summary KPI Row */}
+                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                      <div className="rounded-lg border border-neutral-200 bg-neutral-50/70 px-3 py-2">
+                        <p className="text-[11px] text-neutral-500">AI 이중화</p>
+                        <p className="mt-0.5 text-xs font-bold text-neutral-900">
+                          {keyDiagnostics.summary.geminiFailoverEnabled
+                            ? '기본 + 예비키 대기'
+                            : '단일 키 운영 중'}
+                        </p>
+                      </div>
+                      <div className="rounded-lg border border-neutral-200 bg-neutral-50/70 px-3 py-2">
+                        <p className="text-[11px] text-neutral-500">토스페이먼츠</p>
+                        <p className="mt-0.5 text-xs font-bold text-neutral-900">
+                          {keyDiagnostics.summary.tossMode === 'live'
+                            ? '실결제 (live)'
+                            : keyDiagnostics.summary.tossMode === 'test'
+                              ? '테스트 (test)'
+                              : keyDiagnostics.summary.tossMode === 'mismatch'
+                                ? '환경 불일치 주의'
+                                : '미설정'}
+                        </p>
+                      </div>
+                      <div className="rounded-lg border border-neutral-200 bg-neutral-50/70 px-3 py-2">
+                        <p className="text-[11px] text-neutral-500">구글 애드센스</p>
+                        <p
+                          className={`mt-0.5 text-xs font-bold ${
+                            keyDiagnostics.summary.adsenseLive
+                              ? 'text-[#137333]'
+                              : 'text-[#B06000]'
+                          }`}
+                        >
+                          {keyDiagnostics.summary.adsenseLive
+                            ? '정상 노출 중'
+                            : '예시값/슬롯 미완성'}
+                        </p>
+                      </div>
+                      <div className="rounded-lg border border-neutral-200 bg-neutral-50/70 px-3 py-2">
+                        <p className="text-[11px] text-neutral-500">진단 요약</p>
+                        <p className="mt-0.5 text-xs font-bold text-neutral-900">
+                          정상 {keyDiagnostics.summary.readyCount} · 확인{' '}
+                          {keyDiagnostics.summary.warningCount} · 미설정{' '}
+                          {keyDiagnostics.summary.missingCount}
+                        </p>
+                      </div>
+                    </div>
+
+                    {/* Diagnostic Rows */}
+                    <div className="divide-y divide-neutral-100 rounded-lg border border-neutral-200">
+                      {keyDiagnostics.items.map((item) => {
+                        const badgeClass =
+                          item.status === 'ready'
+                            ? 'bg-[#E6F4EA] text-[#137333]'
+                            : item.status === 'test_mode'
+                              ? 'bg-[#E8F0FE] text-[#1A73E8]'
+                              : item.status === 'placeholder' ||
+                                  item.status === 'warning'
+                                ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                                : 'bg-neutral-100 text-neutral-600';
+                        return (
+                          <div
+                            key={item.id}
+                            className="flex flex-col gap-1.5 px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-mono text-xs font-bold text-neutral-900">
+                                  {item.name}
+                                </span>
+                                <span
+                                  className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                                    item.scope === 'server'
+                                      ? 'bg-neutral-900 text-white'
+                                      : 'bg-neutral-100 text-neutral-700'
+                                  }`}
+                                >
+                                  {item.scope === 'server'
+                                    ? '서버 전용'
+                                    : '브라우저 공용'}
+                                </span>
+                                <span
+                                  className={`rounded px-2 py-0.5 text-[10px] font-bold ${badgeClass}`}
+                                >
+                                  {item.statusLabel}
+                                </span>
+                                <span className="font-mono text-[11px] text-neutral-500">
+                                  {item.maskedHint}
+                                </span>
+                              </div>
+                              <p className="mt-0.5 text-[11px] leading-relaxed text-neutral-600">
+                                {item.advice}
+                              </p>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="py-4 text-center text-xs text-neutral-500">
+                    {isLoadingKeyDiagnostics
+                      ? '서버 API 키 상태를 안전하게 점검하는 중입니다...'
+                      : '상단의 상태 다시 진단 버튼을 눌러 서버 키 구성을 확인하세요.'}
+                  </div>
+                )}
+              </div>
+
               <div className="rounded-xl border border-[#4285F4]/35 bg-[#E8F0FE]/50 px-4 py-3.5 text-xs leading-relaxed text-neutral-700">
                 <p className="font-bold text-neutral-900">
-                  AI Studio Secrets 3단계 간편 저장 방법
+                  AI Studio Secrets 보안 원칙 & 3단계 간편 저장
                 </p>
                 <ol className="mt-1.5 list-decimal space-y-1 pl-4">
                   <li>
-                    AI Studio 우측 상단 <strong>Secrets</strong> 탭 클릭 후{' '}
-                    <strong>+ Add secret</strong> 버튼을 누릅니다.
+                    <strong>비밀키 격리:</strong>{' '}
+                    <code className="font-mono font-semibold">
+                      GEMINI_API_KEY
+                    </code>
+                    ,{' '}
+                    <code className="font-mono font-semibold">
+                      TOSS_SECRET_KEY
+                    </code>
+                    ,{' '}
+                    <code className="font-mono font-semibold">
+                      STRIPE_SECRET_KEY
+                    </code>
+                    에는 절대 <code className="font-mono">VITE_</code> 접두사를
+                    붙이지 마세요.
                   </li>
                   <li>
-                    아래 목록에서 <strong>이름 복사</strong>를 눌러{' '}
-                    <strong>Name</strong> 칸에 붙여넣고, <strong>Value</strong>{' '}
-                    칸에 본인 값을 입력합니다.
+                    우측 상단 <strong>Secrets</strong> 탭 →{' '}
+                    <strong>+ Add secret</strong>에서 아래{' '}
+                    <strong>이름 복사</strong>로 Name을 입력하고 본인 키 값을
+                    입력하세요.
                   </li>
                   <li>
-                    맨 아래 <strong>Apply changes</strong>를 클릭하면 앱에 자동
-                    반영됩니다.
+                    <strong>Apply changes</strong> 저장 후, 실제 운영 도메인(
+                    <code className="font-mono">hnewschart.com</code>) 반영을
+                    위해 <strong>게시(배포)</strong>를 한 번 눌러 주세요.
                   </li>
                 </ol>
               </div>
@@ -1642,7 +1899,7 @@ export function AdminSubscribersModal({
                 <table className="w-full border-collapse text-left text-xs">
                   <thead>
                     <tr className="border-b border-neutral-200 bg-neutral-50 text-neutral-500">
-                      <th className="px-3.5 py-2.5 font-semibold">구분</th>
+                      <th className="px-3.5 py-2.5 font-semibold">구분 · 보안 등급</th>
                       <th className="px-3.5 py-2.5 font-semibold">
                         Secrets 이름 (Name)
                       </th>
@@ -1661,7 +1918,16 @@ export function AdminSubscribersModal({
                           className="hover:bg-neutral-50/80"
                         >
                           <td className="whitespace-nowrap px-3.5 py-2.5 font-medium text-neutral-600">
-                            {item.group}
+                            <div>{item.group}</div>
+                            <span
+                              className={`mt-0.5 inline-block rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                                item.scopeLabel === '서버 전용'
+                                  ? 'bg-neutral-900 text-white'
+                                  : 'bg-neutral-100 text-neutral-600'
+                              }`}
+                            >
+                              {item.scopeLabel}
+                            </span>
                           </td>
                           <td className="whitespace-nowrap px-3.5 py-2.5 font-mono font-semibold text-neutral-900">
                             {item.keyName}
